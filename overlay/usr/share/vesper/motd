@@ -1,0 +1,10 @@
+
+  VesperOS 1.0.1  —  Alpine-based system
+  ------------------------------------
+  vesper-ctl info       system information
+  vesper-ctl wifi       wireless (nmtui)
+  vesper-ctl desktop    Hyprland status / start
+  vesper-ctl install    install VesperOS to disk
+
+  Default login:  vesper / vesper    (root / vesper)
+

@@ -1,0 +1,25 @@
+#!/bin/sh
+# Small fuzzel power menu for Waybar / Super+Escape
+set -eu
+choice=$(printf 'Lock\nLogout\nReboot\nShutdown\nCancel' | fuzzel --dmenu --prompt 'Power: ' --lines 5) || exit 0
+case "$choice" in
+	Lock|lock)
+		if command -v swaylock >/dev/null 2>&1; then
+			swaylock -f -c 0e1216
+		fi
+		;;
+	Logout|logout)
+		command -v hyprctl >/dev/null 2>&1 && hyprctl dispatch exit
+		;;
+	Reboot|reboot)
+		if command -v doas >/dev/null 2>&1; then doas reboot
+		else reboot
+		fi
+		;;
+	Shutdown|shutdown|Poweroff|poweroff)
+		if command -v doas >/dev/null 2>&1; then doas poweroff
+		else poweroff
+		fi
+		;;
+	*) exit 0 ;;
+esac

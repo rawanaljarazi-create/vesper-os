@@ -1,0 +1,25 @@
+{
+  "layer": "top",
+  "position": "top",
+  "height": 40,
+  "spacing": 6,
+  "modules-left": ["custom/launcher"],
+  "modules-center": ["clock"],
+  "modules-right": ["cpu", "memory", "custom/power"],
+  "custom/launcher": {
+    "format": " Vesper ",
+    "tooltip": "Open launcher",
+    "on-click": "fuzzel"
+  },
+  "clock": {
+    "format": "{:%a %d %b  %H:%M}",
+    "on-click": "foot -e vesper-ctl info"
+  },
+  "cpu": { "format": "cpu {usage}%", "interval": 3 },
+  "memory": { "format": "mem {percentage}%", "interval": 3 },
+  "custom/power": {
+    "format": " power ",
+    "tooltip": "Lock / logout / reboot / shutdown",
+    "on-click": "vesper-power"
+  }
+}

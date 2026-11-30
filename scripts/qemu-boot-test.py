@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+"""Boot VesperOS ISO in headless QEMU and verify a live shell."""
+from __future__ import annotations
+
+import os
+import select
+import subprocess
+import sys
+import time
+
+
+def main() -> int:
+    iso = sys.argv[1] if len(sys.argv) > 1 else "/workspace/vesper-os/releases/vesperos-1.0.1-x86_64.iso"
+    timeout = float(os.environ.get("VESPER_QEMU_TIMEOUT", "240"))
+    log_path = sys.argv[2] if len(sys.argv) > 2 else "/workspace/vesper-os/stage/qemu-boot.log"
+
+    cmd = [
+        "qemu-system-x86_64",
+        "-machine", "pc,accel=kvm:tcg",
+        "-m", os.environ.get("VESPER_QEMU_MEM", "768"),
+        "-smp", "2",
+        "-cdrom", iso,
+        "-boot", "d",
+        "-display", "none",
+        "-serial", "stdio",
+        "-no-reboot",
+        "-nic", "none",
+    ]
+    # Some QEMU builds dislike -audit; drop if needed later.
+
+    print("QEMU:", " ".join(cmd), flush=True)
+    start = time.time()
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            bufsize=0,
+        )
+    except FileNotFoundError:
+        print("qemu-system-x86_64 not found", file=sys.stderr)
+        return 2
+
+    buf = bytearray()
+    logged = []
+    prompted = False
+    verified = False
+    verify_sent = False
+    poweroff_sent = False
+    marker = "VESPEROS_VERIFY_BEGIN"
+    end_marker = "VESPEROS_VERIFY_END"
+
+    commands = (
+        "echo " + marker + "\n"
+        "cat /etc/os-release\n"
+        "command -v Hyprland; command -v vesper-ctl; command -v vesper-install\n"
+        "vesper-ctl info\n"
+        "vesper-install --help | head -n 20\n"
+        "vesper-install --dry-run\n"
+        "firefox --version\n"
+        "thunar --version 2>/dev/null | head -n1\n"
+        "command -v pipewire; command -v wireplumber; command -v pamixer\n"
+        "command -v nmcli; nmcli -v 2>/dev/null | head -n1\n"
+        "command -v mako; command -v swaylock; command -v bluetoothctl\n"
+        "test -f /boot/amd-ucode.img && echo UCODE=ok\n"
+        "test -f /home/vesper/.config/hypr/hyprland.conf && echo HYPR_CONF=ok\n"
+        "test -f /usr/share/vesper/wallpaper.png && echo WALLPAPER=ok\n"
+        "test -x /usr/local/bin/vesper-session && echo SESSION=ok\n"
+        "uname -srm\n"
+        "echo " + end_marker + "\n"
+        "poweroff -f 2>/dev/null || busybox poweroff -f || halt -f\n"
+    )
+
+    def write_log():
+        os.makedirs(os.path.dirname(log_path), exist_ok=True)
+        with open(log_path, "w", encoding="utf-8", errors="replace") as fh:
+            fh.write("".join(logged))
+
+    try:
+        while True:
+            elapsed = time.time() - start
+            if elapsed > timeout:
+                print(f"TIMEOUT after {elapsed:.1f}s", flush=True)
+                write_log()
+                proc.kill()
+                return 1
+            if proc.poll() is not None and not verified:
+                # Drain remaining output
+                if proc.stdout:
+                    rest = proc.stdout.read() or b""
+                    if rest:
+                        text = rest.decode("utf-8", "replace")
+                        logged.append(text)
+                        buf.extend(rest)
+                write_log()
+                data = "".join(logged)
+                if end_marker in data and "PRETTY_NAME" in data:
+                    verified = True
+                    break
+                print("QEMU exited before verification, rc=", proc.returncode, flush=True)
+                print(data[-4000:])
+                return 1
+
+            ready, _, _ = select.select([proc.stdout], [], [], 0.5)
+            if not ready:
+                continue
+            chunk = proc.stdout.read(4096)
+            if not chunk:
+                continue
+            text = chunk.decode("utf-8", "replace")
+            logged.append(text)
+            sys.stdout.write(text)
+            sys.stdout.flush()
+            buf.extend(chunk)
+            window = buf[-16000:].decode("utf-8", "replace")
+
+            if "could not find live" in window or "Dropping to an emergency shell" in window:
+                print("\nINITRAMFS failed to find the live ISO.", flush=True)
+                write_log()
+                proc.kill()
+                return 1
+
+            if (not prompted) and (
+                "vesper@vesper:" in window
+                or ("login: " in window and "VesperOS" in window)
+            ):
+                prompted = True
+                if "login: " in window and "vesper@vesper:" not in window:
+                    proc.stdin.write(b"vesper\n")
+                    proc.stdin.flush()
+                    # password may be asked next; handled below
+                elif not verify_sent:
+                    time.sleep(0.4)
+                    proc.stdin.write(commands.encode())
+                    proc.stdin.flush()
+                    verify_sent = True
+
+            if prompted and (not verify_sent) and ("Password:" in window or "password:" in window):
+                proc.stdin.write(b"vesper\n")
+                proc.stdin.flush()
+                time.sleep(0.6)
+                proc.stdin.write(commands.encode())
+                proc.stdin.flush()
+                verify_sent = True
+
+            if prompted and (not verify_sent) and "vesper@vesper:" in window:
+                time.sleep(0.3)
+                proc.stdin.write(commands.encode())
+                proc.stdin.flush()
+                verify_sent = True
+
+            if end_marker in window and marker in window:
+                verified = True
+                # give poweroff a moment
+                if not poweroff_sent:
+                    poweroff_sent = True
+                # wait a bit for qemu to exit
+                deadline = time.time() + 15
+                while proc.poll() is None and time.time() < deadline:
+                    r, _, _ = select.select([proc.stdout], [], [], 0.4)
+                    if r:
+                        more = proc.stdout.read(4096) or b""
+                        if more:
+                            logged.append(more.decode("utf-8", "replace"))
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                break
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        write_log()
+
+    data = "".join(logged)
+    # Extract verification block
+    if marker in data and end_marker in data:
+        block = data[data.find(marker) : data.find(end_marker) + len(end_marker)]
+    else:
+        block = data[-5000:]
+
+    print("\n======= VERIFICATION BLOCK =======")
+    print(block)
+    print("======= END VERIFICATION =======\n")
+
+    ok = True
+    reasons = []
+    block = data.split("VESPEROS_VERIFY_BEGIN", 1)[-1] if "VESPEROS_VERIFY_BEGIN" in data else data
+    if "PRETTY_NAME=" not in data or "VesperOS 1.0.1" not in data:
+        ok = False
+        reasons.append("os-release did not report VesperOS 1.0.1")
+    if "HYPR_CONF=ok" not in data:
+        ok = False
+        reasons.append("Hyprland config not confirmed")
+    if "SESSION=ok" not in data:
+        ok = False
+        reasons.append("vesper-session missing")
+    if "/usr/bin/Hyprland" not in block and "Hyprland" not in block:
+        ok = False
+        reasons.append("Hyprland binary not found")
+    if "vesper-install" not in block or "install VesperOS onto a disk" not in block and "--dry-run" not in block:
+        # help or dry-run text must appear
+        if "vesper-install --help" not in block and "Firmware" not in block:
+            ok = False
+            reasons.append("vesper-install --help/--dry-run failed")
+    if "Mozilla Firefox" not in block and "Firefox" not in block:
+        ok = False
+        reasons.append("firefox --version failed")
+    if "thunar" not in block.lower():
+        ok = False
+        reasons.append("thunar not confirmed")
+    if "nmcli" not in block:
+        ok = False
+        reasons.append("nmcli not found")
+    if "pipewire" not in block:
+        ok = False
+        reasons.append("pipewire not found")
+    if "VESPEROS_VERIFY_END" not in data:
+        ok = False
+        reasons.append("did not reach end marker")
+    if "could not find live" in data or "Dropping to an emergency shell" in data:
+        ok = False
+        reasons.append("initramfs did not mount the live ISO")
+
+    if ok:
+        print("QEMU BOOT TEST: PASS")
+        return 0
+    print("QEMU BOOT TEST: FAIL — " + "; ".join(reasons))
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

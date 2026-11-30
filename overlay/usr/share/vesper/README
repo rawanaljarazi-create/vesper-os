@@ -1,0 +1,23 @@
+VesperOS 1.0.1 (Alpine-based)
+===========================
+
+Alpine Linux 3.24 + Hyprland (Wayland), for everyday desktop use.
+
+Accounts (change these after install):
+  vesper / vesper
+  root   / vesper
+
+Commands:
+  vesper-ctl info
+  vesper-ctl wifi
+  vesper-ctl desktop start
+  vesper-ctl desktop safe
+  vesper-ctl install          # or: vesper-install
+
+Keyboard:
+  Super+Enter   terminal (foot)
+  Super+Space   launcher (fuzzel)
+  Super+E       files (Thunar)
+  Super+W       Firefox
+  Super+L       lock
+  Super+Q       close window

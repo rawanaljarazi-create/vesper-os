@@ -1,0 +1,146 @@
+#!/bin/sh
+# vesper-ctl — system utility for VesperOS 1.0.1
+set -eu
+
+usage() {
+	cat <<USAGE
+vesper-ctl — VesperOS control
+
+  vesper-ctl info              system / OS information
+  vesper-ctl wifi              open nmtui (NetworkManager)
+  vesper-ctl wifi list         list Wi-Fi networks (nmcli)
+  vesper-ctl desktop           Hyprland status
+  vesper-ctl desktop start     start Hyprland
+  vesper-ctl desktop safe      start Hyprland with software rendering
+  vesper-ctl install           install VesperOS to a disk (vesper-install)
+  vesper-ctl install --dry-run print the installer plan only
+USAGE
+}
+
+need_root() {
+	if [ "$(id -u)" -ne 0 ]; then
+		if command -v doas >/dev/null 2>&1; then
+			exec doas "$0" "$@"
+		elif command -v sudo >/dev/null 2>&1; then
+			exec sudo "$0" "$@"
+		fi
+		echo "vesper-ctl: root required" >&2
+		exit 1
+	fi
+}
+
+cmd_info() {
+	if [ -f /etc/os-release ]; then
+		# shellcheck disable=SC1091
+		. /etc/os-release
+		echo "$PRETTY_NAME"
+	else
+		echo "VesperOS 1.0.1 (Alpine-based)"
+	fi
+	echo "Hostname : $(hostname 2>/dev/null || echo vesper)"
+	echo "Kernel   : $(uname -srm)"
+	if command -v Hyprland >/dev/null 2>&1; then
+		ver=$(XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}" Hyprland --version 2>/dev/null | head -n1 || true)
+		if [ -n "$ver" ]; then
+			echo "Hyprland : $ver"
+		else
+			echo "Hyprland : installed ($(command -v Hyprland))"
+		fi
+	fi
+	if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+		echo "Session  : Wayland (${XDG_CURRENT_DESKTOP:-unknown})"
+	else
+		echo "Session  : tty ($(tty 2>/dev/null || echo n/a))"
+	fi
+	if [ -e /run/vesper-live ] || [ -d /media/vesper-iso/live ]; then
+		echo "Mode     : live ISO"
+	else
+		echo "Mode     : installed"
+	fi
+	echo
+	if command -v fastfetch >/dev/null 2>&1; then
+		fastfetch --pipe false 2>/dev/null || fastfetch 2>/dev/null || true
+	else
+		echo "Memory:"; free -h 2>/dev/null || true
+		echo; echo "Disk:"; df -hT / /tmp 2>/dev/null || true
+	fi
+}
+
+cmd_wifi() {
+	sub="${1:-}"
+	if [ -z "$sub" ]; then
+		if command -v nmtui >/dev/null 2>&1; then
+			exec nmtui
+		fi
+		if command -v iwctl >/dev/null 2>&1; then
+			echo "nmtui not found; falling back to iwctl"
+			exec iwctl
+		fi
+		echo "NetworkManager (nmtui) is not installed" >&2
+		exit 1
+	fi
+	if [ "$sub" = "list" ]; then
+		if command -v nmcli >/dev/null 2>&1; then
+			nmcli -f SSID,SIGNAL,SECURITY,IN-USE device wifi list
+			return 0
+		fi
+		echo "nmcli not found" >&2
+		exit 1
+	fi
+	echo "Unknown wifi subcommand: $sub" >&2
+	usage
+	exit 1
+}
+
+cmd_desktop() {
+	sub="${1:-status}"
+	case "$sub" in
+		status|'')
+			if pidof Hyprland >/dev/null 2>&1; then
+				echo "Hyprland is running"
+			else
+				echo "Hyprland is not running"
+			fi
+			echo "DRM nodes : $(ls /dev/dri 2>/dev/null | tr '\n' ' ' || echo none)"
+			echo "WLR_RENDERER=${WLR_RENDERER:-auto}"
+			echo "WLR_RENDERER_ALLOW_SOFTWARE=${WLR_RENDERER_ALLOW_SOFTWARE:-unset}"
+			;;
+		start)
+			if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+				echo "Already inside a Wayland session"
+				exit 0
+			fi
+			exec /usr/local/bin/vesper-session
+			;;
+		safe)
+			export VESPER_SAFE=1
+			exec /usr/local/bin/vesper-session --safe
+			;;
+		*)
+			echo "Unknown desktop subcommand: $sub" >&2
+			usage
+			exit 1
+			;;
+	esac
+}
+
+cmd="${1:-help}"
+case "$cmd" in
+	info) cmd_info ;;
+	wifi) shift; cmd_wifi "${1:-}" ;;
+	desktop) shift; cmd_desktop "${1:-status}" ;;
+	install)
+		shift
+		if [ -x /usr/local/bin/vesper-install ]; then
+			exec /usr/local/bin/vesper-install "$@"
+		fi
+		echo "vesper-install not found" >&2
+		exit 1
+		;;
+	help|-h|--help) usage ;;
+	*)
+		echo "Unknown command: $cmd" >&2
+		usage
+		exit 1
+		;;
+esac

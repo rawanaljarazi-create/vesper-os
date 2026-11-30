@@ -1,0 +1,486 @@
+#!/bin/sh
+# vesper-install — install this VesperOS system onto a target disk
+# Copies the live rootfs (not vanilla Alpine) and installs GRUB.
+set -eu
+
+VERSION="1.0.1"
+YES=0
+DRY=0
+DISK=""
+HOSTNAME_NEW="vesper"
+TIMEZONE="Asia/Amman"
+USERNAME="vesper"
+KEEP_PASSWORDS=1
+MOUNTPOINT="/mnt/vesper-target"
+
+usage() {
+	cat <<USAGE
+vesper-install $VERSION — install VesperOS onto a disk
+
+  vesper-install                  Interactive installer
+  vesper-install --disk /dev/sda  Select a disk (still asks for confirmation)
+  vesper-install --dry-run        Print the plan; do not write anything
+  vesper-install --help           This help
+
+Options:
+  --disk DEV          Target block device (e.g. /dev/sda, /dev/nvme0n1)
+  --yes               Required to actually write; skip the last prompt
+  --dry-run           Show detections and the plan, then exit
+  --hostname NAME     Installed hostname (default: vesper)
+  --timezone ZONE     Timezone (default: Asia/Amman)
+  --user NAME         Login user (default: vesper)
+  --keep-passwords    Keep the live passwords (vesper / vesper) [default]
+
+This installer copies the *current VesperOS* system (Hyprland desktop,
+firmware, branding, accounts) onto the chosen disk. It does NOT run
+setup-alpine and will not leave you with a vanilla Alpine install.
+
+WARNING: the chosen disk is fully repartitioned; all data on it is lost.
+USAGE
+}
+
+die() { printf 'vesper-install: %s\n' "$*" >&2; exit 1; }
+log() { printf '==> %s\n' "$*"; }
+need_cmd() { command -v "$1" >/dev/null 2>&1 || die "missing command: $1"; }
+
+need_root() {
+	if [ "$(id -u)" -ne 0 ]; then
+		if command -v doas >/dev/null 2>&1; then
+			exec doas "$0" "$@"
+		elif command -v sudo >/dev/null 2>&1; then
+			exec sudo "$0" "$@"
+		fi
+		die "run as root (try: doas vesper-install ...)"
+	fi
+}
+
+is_uefi() { [ -d /sys/firmware/efi ]; }
+
+part_name() {
+	_disk=$1
+	_n=$2
+	case "$_disk" in
+		*[0-9]) printf '%sp%s\n' "$_disk" "$_n" ;;
+		*)      printf '%s%s\n'  "$_disk" "$_n" ;;
+	esac
+}
+
+live_medium() {
+	if [ -b /dev/sr0 ] && mount | grep -q ' /media/vesper-iso '; then
+		# resolve the live ISO device if possible
+		readlink -f /dev/sr0 2>/dev/null || echo /dev/sr0
+	fi
+	awk '$2=="/media/vesper-iso" {print $1}' /proc/mounts 2>/dev/null || true
+}
+
+list_disks() {
+	lsblk -dn -o NAME,SIZE,MODEL,TYPE,TRAN 2>/dev/null | awk '
+		$4=="disk" && $1 !~ /^(loop|sr|zram|ram)/ {print}
+	'
+}
+
+disk_ok() {
+	_d=$1
+	[ -n "$_d" ] || return 1
+	[ -b "$_d" ] || return 1
+	case "$_d" in
+		/dev/loop*|/dev/sr*|/dev/zram*|/dev/ram*|/dev/fd*) return 1 ;;
+	esac
+	# Don't install over the live ISO device
+	for src in $(live_medium); do
+		[ -n "$src" ] || continue
+		_base=$(readlink -f "$src" 2>/dev/null || echo "$src")
+		_tgt=$(readlink -f "$_d" 2>/dev/null || echo "$_d")
+		[ "$_base" = "$_tgt" ] && return 1
+	done
+	return 0
+}
+
+squash_path() {
+	for p in /media/vesper-iso/live/rootfs.squashfs \
+		/run/live-media/live/rootfs.squashfs \
+		/.live/squash; do
+		if [ -f "$p" ] || [ -d "$p" ]; then
+			printf '%s\n' "$p"
+			return 0
+		fi
+	done
+	return 1
+}
+
+disk_bytes() {
+	blockdev --getsize64 "$1" 2>/dev/null || echo 0
+}
+
+# --- args ---
+while [ $# -gt 0 ]; do
+	case "$1" in
+		-h|--help) usage; exit 0 ;;
+		--dry-run) DRY=1 ;;
+		--yes|-y) YES=1 ;;
+		--disk)
+			[ $# -ge 2 ] || die "--disk needs a device"
+			DISK=$2; shift
+			;;
+		--hostname)
+			[ $# -ge 2 ] || die "--hostname needs a value"
+			HOSTNAME_NEW=$2; shift
+			;;
+		--timezone)
+			[ $# -ge 2 ] || die "--timezone needs a value"
+			TIMEZONE=$2; shift
+			;;
+		--user)
+			[ $# -ge 2 ] || die "--user needs a value"
+			USERNAME=$2; shift
+			;;
+		--keep-passwords) KEEP_PASSWORDS=1 ;;
+		*)
+			die "unknown option: $1 (try --help)"
+			;;
+	esac
+	shift
+done
+
+if is_uefi; then
+	FW=UEFI
+else
+	FW=BIOS
+fi
+
+SQ=$(squash_path || true)
+
+echo "VesperOS $VERSION installer"
+echo "Firmware : $FW"
+echo "Hostname : $HOSTNAME_NEW"
+echo "Timezone : $TIMEZONE"
+echo "User     : $USERNAME"
+if [ -n "$SQ" ]; then
+	echo "Source   : $SQ"
+else
+	echo "Source   : live root (/)  [squashfs not mounted]"
+fi
+echo
+echo "Disks:"
+list_disks || echo "  (none detected)"
+echo
+
+if [ "$DRY" -eq 1 ] && [ -z "$DISK" ]; then
+	cat <<PLAN
+Plan (no disk selected):
+  1. Choose a target disk (not the live USB/ISO).
+  2. Partition it:
+       UEFI: GPT, 512 MiB EFI (vfat) + remaining ext4 root
+       BIOS: MBR, one bootable ext4 root
+  3. Copy the VesperOS rootfs (desktop, firmware, branding, accounts).
+  4. Write /etc/fstab, hostname, timezone ($TIMEZONE).
+  5. Generate an initramfs (mkinitfs) and install GRUB for $FW.
+  6. Include AMD microcode (/boot/amd-ucode.img) when present.
+Nothing was written (--dry-run).
+PLAN
+	exit 0
+fi
+
+# Install path (and --dry-run with --disk) needs root for lsblk/blockdev on some systems;
+# dry-run without a disk already exited.
+if [ "$DRY" -eq 0 ]; then
+	need_root "$0" ${DISK:+--disk "$DISK"} ${YES:+--yes} --hostname "$HOSTNAME_NEW" --timezone "$TIMEZONE" --user "$USERNAME"
+fi
+
+if [ -z "$DISK" ]; then
+	if [ ! -t 0 ]; then
+		die "no --disk given and stdin is not a terminal"
+	fi
+	printf 'Target disk (e.g. /dev/sda or /dev/nvme0n1): '
+	read -r DISK
+fi
+case "$DISK" in
+	/dev/*) ;;
+	*) DISK="/dev/$DISK" ;;
+esac
+
+disk_ok "$DISK" || die "refusing to use $DISK (missing, or it looks like the live medium)"
+
+BYTES=$(disk_bytes "$DISK")
+# Require ~8 GiB
+if [ "$BYTES" -gt 0 ] && [ "$BYTES" -lt 8000000000 ]; then
+	die "$DISK is only $BYTES bytes; need at least 8 GiB"
+fi
+
+if [ "$FW" = UEFI ]; then
+	EFI=$(part_name "$DISK" 1)
+	ROOTP=$(part_name "$DISK" 2)
+	PART_DESC="GPT on $DISK: $EFI (512 MiB ESP, vfat) + $ROOTP (ext4, label VesperOS)"
+	BOOT_DESC="GRUB x86_64-efi (bootloader-id VesperOS, with removable fallback)"
+else
+	EFI=""
+	ROOTP=$(part_name "$DISK" 1)
+	PART_DESC="MBR on $DISK: $ROOTP (ext4, bootable, label VesperOS)"
+	BOOT_DESC="GRUB i386-pc into $DISK MBR"
+fi
+
+cat <<PLAN
+Plan:
+  Disk     : $DISK ($(lsblk -dn -o SIZE,MODEL "$DISK" 2>/dev/null || true))
+  Firmware : $FW
+  Layout   : $PART_DESC
+  Source   : ${SQ:-live root}
+  Target   : $MOUNTPOINT
+  fstab    : UUID-based ext4 root${EFI:+ and vfat /boot/efi}
+  Identity : hostname=$HOSTNAME_NEW  tz=$TIMEZONE  user=$USERNAME
+  Boot     : $BOOT_DESC
+  ALL DATA ON $DISK WILL BE ERASED.
+PLAN
+
+if [ "$DRY" -eq 1 ]; then
+	echo "Nothing was written (--dry-run)."
+	exit 0
+fi
+
+need_cmd sfdisk
+need_cmd mkfs.ext4
+need_cmd rsync
+need_cmd grub-install
+need_cmd mkinitfs
+need_cmd blkid
+
+if [ "$YES" -ne 1 ]; then
+	[ -t 0 ] || die "refusing to wipe $DISK without --yes (stdin is not a terminal)"
+	printf 'Type %s to erase and install: ' "$DISK"
+	read -r ans
+	[ "$ans" = "$DISK" ] || die "confirmation did not match; aborted"
+fi
+
+# --- partition ---
+log "partitioning $DISK ($FW)"
+wipefs -a "$DISK" >/dev/null 2>&1 || true
+if [ "$FW" = UEFI ]; then
+	need_cmd mkfs.vfat
+	sfdisk --wipe always "$DISK" <<SF
+label: gpt
+,512MiB,U
+,,L
+SF
+else
+	sfdisk --wipe always "$DISK" <<SF
+label: dos
+,+,L,*
+SF
+fi
+
+if command -v partprobe >/dev/null 2>&1; then
+	partprobe "$DISK" 2>/dev/null || true
+fi
+if command -v udevadm >/dev/null 2>&1; then
+	udevadm settle 2>/dev/null || true
+fi
+sleep 1
+[ -b "$ROOTP" ] || die "partition $ROOTP did not appear"
+
+# --- format & mount ---
+log "formatting"
+if [ -n "$EFI" ]; then
+	[ -b "$EFI" ] || die "EFI partition $EFI did not appear"
+	mkfs.vfat -F32 -n VESPEREFI "$EFI"
+fi
+mkfs.ext4 -F -L VesperOS "$ROOTP"
+
+umount "$MOUNTPOINT/boot/efi" 2>/dev/null || true
+umount "$MOUNTPOINT" 2>/dev/null || true
+mkdir -p "$MOUNTPOINT"
+mount "$ROOTP" "$MOUNTPOINT"
+if [ -n "$EFI" ]; then
+	mkdir -p "$MOUNTPOINT/boot/efi"
+	mount "$EFI" "$MOUNTPOINT/boot/efi"
+fi
+
+# --- copy ---
+SRC_MNT=""
+cleanup_src() {
+	if [ -n "${SRC_MNT:-}" ]; then
+		umount "$SRC_MNT" 2>/dev/null || true
+		rmdir "$SRC_MNT" 2>/dev/null || true
+	fi
+}
+trap cleanup_src EXIT
+
+if [ -n "$SQ" ] && [ -f "$SQ" ]; then
+	SRC_MNT=$(mktemp -d /tmp/vesper-src.XXXXXX)
+	mount -o ro,loop -t squashfs "$SQ" "$SRC_MNT"
+	SRC=$SRC_MNT
+elif [ -n "$SQ" ] && [ -d "$SQ" ]; then
+	SRC=$SQ
+else
+	SRC=/
+fi
+
+log "copying VesperOS rootfs from $SRC"
+# When copying from /, skip virtual and target mounts.
+rsync -aHAX --numeric-ids --info=stats1 \
+	--exclude=/proc \
+	--exclude=/sys \
+	--exclude=/dev \
+	--exclude=/run \
+	--exclude=/tmp \
+	--exclude=/mnt \
+	--exclude=/media \
+	--exclude=/.live \
+	--exclude="$MOUNTPOINT" \
+	"$SRC"/ "$MOUNTPOINT"/
+
+mkdir -p "$MOUNTPOINT/proc" "$MOUNTPOINT/sys" "$MOUNTPOINT/dev" \
+	"$MOUNTPOINT/run" "$MOUNTPOINT/tmp" "$MOUNTPOINT/mnt" "$MOUNTPOINT/media" \
+	"$MOUNTPOINT/boot/efi"
+chmod 1777 "$MOUNTPOINT/tmp"
+
+# --- fstab / identity ---
+ROOT_UUID=$(blkid -s UUID -o value "$ROOTP")
+[ -n "$ROOT_UUID" ] || die "could not read UUID of $ROOTP"
+{
+	echo "# VesperOS $VERSION"
+	echo "UUID=$ROOT_UUID  /  ext4  rw,relatime,errors=remount-ro  0  1"
+	if [ -n "$EFI" ]; then
+		EFI_UUID=$(blkid -s UUID -o value "$EFI")
+		echo "UUID=$EFI_UUID  /boot/efi  vfat  umask=0077  0  2"
+	fi
+	echo "tmpfs  /tmp  tmpfs  defaults,nosuid,nodev,size=50%  0  0"
+} > "$MOUNTPOINT/etc/fstab"
+
+printf '%s\n' "$HOSTNAME_NEW" > "$MOUNTPOINT/etc/hostname"
+if [ -f "$MOUNTPOINT/etc/hosts" ]; then
+	if grep -q '[[:space:]]vesper$' "$MOUNTPOINT/etc/hosts" 2>/dev/null; then
+		sed -i "s/[[:space:]]vesper$/  $HOSTNAME_NEW/" "$MOUNTPOINT/etc/hosts"
+	fi
+	if ! grep -q "[[:space:]]$HOSTNAME_NEW" "$MOUNTPOINT/etc/hosts"; then
+		printf '127.0.1.1\t%s\n' "$HOSTNAME_NEW" >> "$MOUNTPOINT/etc/hosts"
+	fi
+fi
+if [ -f "/usr/share/zoneinfo/$TIMEZONE" ]; then
+	ln -sfn "/usr/share/zoneinfo/$TIMEZONE" "$MOUNTPOINT/etc/localtime"
+	printf '%s\n' "$TIMEZONE" > "$MOUNTPOINT/etc/timezone"
+fi
+
+# Installed identity (keep PRETTY_NAME, drop Live variant)
+if [ -f "$MOUNTPOINT/etc/os-release" ]; then
+	sed -i 's/^VARIANT=.*/VARIANT="Installed"/; s/^VARIANT_ID=.*/VARIANT_ID="installed"/' \
+		"$MOUNTPOINT/etc/os-release"
+	cp -a "$MOUNTPOINT/etc/os-release" "$MOUNTPOINT/usr/lib/os-release" 2>/dev/null || true
+	cp -a "$MOUNTPOINT/etc/os-release" "$MOUNTPOINT/usr/share/vesper/os-release" 2>/dev/null || true
+fi
+if [ -f "$MOUNTPOINT/etc/motd" ]; then
+	sed -i 's/live system/system/' "$MOUNTPOINT/etc/motd" 2>/dev/null || true
+fi
+
+# User already exists in the copied rootfs (vesper). Recreate if a custom name was asked.
+if [ "$USERNAME" != "vesper" ]; then
+	# defer to chroot below
+	:
+fi
+
+# --- chroot: initramfs + grub + user ---
+log "configuring target (initramfs + GRUB)"
+mount --bind /proc "$MOUNTPOINT/proc"
+mount --bind /sys  "$MOUNTPOINT/sys"
+mount --bind /dev  "$MOUNTPOINT/dev"
+if [ -d /dev/pts ]; then
+	mkdir -p "$MOUNTPOINT/dev/pts"
+	mount --bind /dev/pts "$MOUNTPOINT/dev/pts" 2>/dev/null || true
+fi
+
+KVER=$(ls -1 "$MOUNTPOINT/lib/modules" | head -n1)
+[ -n "$KVER" ] || die "no kernel modules on the target"
+
+# shellcheck disable=SC2086
+chroot "$MOUNTPOINT" /bin/sh -s <<CHROOT
+set -e
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+KVER="$KVER"
+FW="$FW"
+DISK="$DISK"
+USERNAME="$USERNAME"
+HOSTNAME_NEW="$HOSTNAME_NEW"
+
+if [ ! -f /boot/vmlinuz-lts ] && [ -e /boot/vmlinuz-* ]; then
+	ln -sfn "\$(ls -1 /boot/vmlinuz-* | head -n1)" /boot/vmlinuz-lts
+fi
+
+if [ -x /sbin/mkinitfs ] || [ -x /usr/sbin/mkinitfs ]; then
+	mkinitfs -o /boot/initramfs-lts "\$KVER"
+fi
+
+# GRUB
+mkdir -p /boot/grub
+if [ "\$FW" = UEFI ]; then
+	grub-install --target=x86_64-efi --efi-directory=/boot/efi \
+		--bootloader-id=VesperOS --recheck --removable
+	# also a named entry when efibootmgr works
+	grub-install --target=x86_64-efi --efi-directory=/boot/efi \
+		--bootloader-id=VesperOS --recheck || true
+else
+	grub-install --target=i386-pc --recheck "\$DISK"
+fi
+
+ROOT_UUID=\$(awk '\$2=="/" {print \$1}' /etc/fstab | sed 's/^UUID=//')
+UCODE=""
+if [ -f /boot/amd-ucode.img ]; then
+	UCODE="/boot/amd-ucode.img "
+fi
+cat > /boot/grub/grub.cfg <<GCFG
+# VesperOS $VERSION
+set default=0
+set timeout=4
+set timeout_style=menu
+insmod ext2
+insmod gzio
+insmod part_gpt
+insmod part_msdos
+insmod all_video
+set menu_color_normal=light-cyan/black
+set menu_color_highlight=black/light-cyan
+search --no-floppy --fs-uuid --set=root \${ROOT_UUID}
+menuentry "VesperOS $VERSION" {
+	linux /boot/vmlinuz-lts root=UUID=\${ROOT_UUID} rw quiet rootfstype=ext4
+	initrd \${UCODE}/boot/initramfs-lts
+}
+menuentry "VesperOS $VERSION (verbose)" {
+	linux /boot/vmlinuz-lts root=UUID=\${ROOT_UUID} rw rootfstype=ext4
+	initrd \${UCODE}/boot/initramfs-lts
+}
+menuentry "VesperOS $VERSION (safe graphics)" {
+	linux /boot/vmlinuz-lts root=UUID=\${ROOT_UUID} rw quiet rootfstype=ext4 vesper.safe=1
+	initrd \${UCODE}/boot/initramfs-lts
+}
+GCFG
+
+if [ "\$USERNAME" != "vesper" ]; then
+	if ! id "\$USERNAME" >/dev/null 2>&1; then
+		adduser -D -s /bin/ash -g "Vesper user" "\$USERNAME"
+		for g in wheel video audio input netdev plugdev floppy cdrom kvm users; do
+			if getent group "\$g" >/dev/null 2>&1; then
+				adduser "\$USERNAME" "\$g" 2>/dev/null || true
+			fi
+		done
+		echo "\$USERNAME:vesper" | chpasswd
+	fi
+fi
+hostname "\$HOSTNAME_NEW" 2>/dev/null || true
+CHROOT
+
+# unmount binds
+for m in "$MOUNTPOINT/dev/pts" "$MOUNTPOINT/dev" "$MOUNTPOINT/proc" "$MOUNTPOINT/sys" "$MOUNTPOINT/boot/efi" "$MOUNTPOINT"; do
+	umount "$m" 2>/dev/null || umount -l "$m" 2>/dev/null || true
+done
+cleanup_src
+trap - EXIT
+sync
+
+cat <<DONE
+
+VesperOS $VERSION is installed on $DISK.
+
+Next:
+  1. Remove the live USB/ISO (or change the boot order).
+  2. Boot the disk. Login: $USERNAME / vesper   (root / vesper)
+  3. Change those passwords:  passwd    and    doas passwd
+
+DONE

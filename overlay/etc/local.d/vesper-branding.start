@@ -1,0 +1,10 @@
+#!/bin/sh
+# Re-apply VesperOS identity in case a package reset /etc/os-release
+if [ -f /usr/share/vesper/os-release ]; then
+	cp -a /usr/share/vesper/os-release /etc/os-release
+	cp -a /usr/share/vesper/os-release /usr/lib/os-release 2>/dev/null || true
+fi
+[ -f /usr/share/vesper/issue ] && cp -a /usr/share/vesper/issue /etc/issue
+[ -f /usr/share/vesper/motd ] && cp -a /usr/share/vesper/motd /etc/motd
+hostname -F /etc/hostname 2>/dev/null || hostname vesper
+exit 0

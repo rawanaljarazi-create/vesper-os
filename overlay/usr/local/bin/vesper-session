@@ -1,0 +1,44 @@
+#!/bin/sh
+# VesperOS Wayland session launcher (greetd / vesper-ctl desktop)
+set -e
+
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP=Hyprland
+export XDG_SESSION_DESKTOP=Hyprland
+export WLR_RENDERER_ALLOW_SOFTWARE=1
+export MOZ_ENABLE_WAYLAND=1
+export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland}"
+export GDK_BACKEND="${GDK_BACKEND:-wayland}"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+
+mkdir -p "$XDG_RUNTIME_DIR"
+chmod 700 "$XDG_RUNTIME_DIR"
+
+safe=0
+if [ "${1:-}" = "--safe" ] || [ "${VESPER_SAFE:-}" = "1" ]; then
+	safe=1
+fi
+if grep -qw 'vesper.safe=1' /proc/cmdline 2>/dev/null; then
+	safe=1
+fi
+if [ ! -e /dev/dri/card0 ] && [ ! -e /dev/dri/renderD128 ]; then
+	safe=1
+fi
+
+if [ "$safe" -eq 1 ]; then
+	export WLR_RENDERER="${WLR_RENDERER:-pixman}"
+	export LIBGL_ALWAYS_SOFTWARE=1
+	export WLR_NO_HARDWARE_CURSORS=1
+	echo "vesper-session: software render fallback (pixman / llvmpipe)" >&2
+fi
+
+conf="${HOME}/.config/hypr/hyprland.conf"
+if [ ! -f "$conf" ]; then
+	conf="/usr/share/vesper/hypr/hyprland.conf"
+fi
+
+# Prefer dbus-run-session so portals/audio see a session bus
+if command -v dbus-run-session >/dev/null 2>&1; then
+	exec dbus-run-session Hyprland --config "$conf"
+fi
+exec Hyprland --config "$conf"

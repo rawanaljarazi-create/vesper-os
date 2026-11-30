@@ -1,0 +1,20 @@
+#!/bin/sh
+# Graphical autologin helper: only start Hyprland when a DRM GPU is present
+# (or when the user explicitly asked). Avoids hanging QEMU -nographic / TCG.
+if grep -qw 'vesper.nodm=1' /proc/cmdline 2>/dev/null; then
+	exec agreety --cmd /usr/local/bin/vesper-session
+fi
+if grep -qw 'vesper.safe=1' /proc/cmdline 2>/dev/null; then
+	export VESPER_SAFE=1
+	exec /usr/local/bin/vesper-session --safe
+fi
+if [ ! -e /dev/dri/card0 ] && [ ! -e /dev/dri/renderD128 ]; then
+	printf 'vesper: no DRM GPU detected, skipping Hyprland autostart.\n' >&2
+	printf '         Run:  vesper-ctl desktop safe\n' >&2
+	# Keep tty1 usable as a text greeter
+	if command -v agreety >/dev/null 2>&1; then
+		exec agreety --cmd /usr/local/bin/vesper-session
+	fi
+	exec /bin/ash -l
+fi
+exec /usr/local/bin/vesper-session

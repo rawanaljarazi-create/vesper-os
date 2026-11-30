@@ -1,0 +1,38 @@
+#!/bin/sh
+# Start Waybar once the Hyprland/Wayland session is actually up, and restart
+# it if a module (pulse/tray) crashes during early session bring-up.
+set -eu
+
+cfg="${XDG_CONFIG_HOME:-$HOME/.config}/waybar/config.jsonc"
+css="${XDG_CONFIG_HOME:-$HOME/.config}/waybar/style.css"
+[ -f "$cfg" ] || cfg=/etc/xdg/waybar/config.jsonc
+[ -f "$css" ] || css=/etc/xdg/waybar/style.css
+min_cfg=/usr/share/vesper/waybar/config-min.jsonc
+
+i=0
+while [ "$i" -lt 50 ]; do
+	if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+		if [ -z "${XDG_RUNTIME_DIR:-}" ] || [ -d "$XDG_RUNTIME_DIR/hypr" ]; then
+			break
+		fi
+		[ "$i" -ge 8 ] && break
+	fi
+	i=$((i + 1))
+	sleep 0.15
+done
+sleep 0.4
+
+log="${XDG_RUNTIME_DIR:-/tmp}/vesper-waybar.log"
+failed=0
+while true; do
+	if [ "$failed" -eq 0 ]; then
+		waybar -c "$cfg" -s "$css" >>"$log" 2>&1 || failed=1
+	else
+		if [ -f "$min_cfg" ]; then
+			waybar -c "$min_cfg" -s "$css" >>"$log" 2>&1 || true
+		else
+			waybar -c "$cfg" -s "$css" >>"$log" 2>&1 || true
+		fi
+	fi
+	sleep 1
+done

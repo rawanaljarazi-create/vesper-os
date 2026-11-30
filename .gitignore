@@ -1,0 +1,4 @@
+stage/
+releases/*.iso
+releases/*.part
+releases/*.sha256

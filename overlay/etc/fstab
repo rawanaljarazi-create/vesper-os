@@ -1,0 +1,3 @@
+# VesperOS live: root is an overlay assembled in the initramfs
+tmpfs	/tmp		tmpfs	defaults,nosuid,nodev,size=50%	0 0
+tmpfs	/var/tmp	tmpfs	defaults,nosuid,nodev,size=10%	0 0
