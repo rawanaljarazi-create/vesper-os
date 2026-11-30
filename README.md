@@ -11,6 +11,16 @@ A custom **Alpine Linux** live (and installable) system with a clean, minimal
 - Hostname: `vesper` — timezone defaults to **Asia/Amman** (configurable during install)
 - Hardware support: `amdgpu` + Mesa, AMD microcode (`/boot/amd-ucode.img`), and Realtek Wi-Fi/BT firmware included out of the box
 
+## System requirements
+
+| | Minimum | Recommended |
+|---|---|---|
+| **CPU** | 64-bit x86_64 dual-core | 64-bit x86_64 quad-core |
+| **RAM** | 2 GB (live ISO + basic desktop) | 4 GB+ (smooth browsing with Firefox) |
+| **Storage** | 4 GB free (for disk install) | 8 GB+ SSD/NVMe |
+| **Graphics** | Any UEFI/BIOS framebuffer (via GRUB safe graphics) | OpenGL ES 3.0+ / Vulkan GPU with Mesa DRM (AMD/Intel) |
+| **Boot** | Legacy BIOS or UEFI (64-bit) | UEFI (64-bit) |
+
 ## Screenshots
 
 ### Desktop (Hyprland + Waybar)
