@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/vesperos-logo.jpg" alt="VesperOS logo" width="160" />
+</p>
+
 # VesperOS 1.0.1
 
 A custom **Alpine Linux** live (and installable) system with a clean, minimal
