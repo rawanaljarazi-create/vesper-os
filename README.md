@@ -8,39 +8,54 @@ A custom **Alpine Linux** live (and installable) system with a clean, minimal
 - Apps: Firefox, Thunar, PipeWire, NetworkManager (`nmtui` / `nmcli`), BlueZ
 - Look: dark slate / cool gray / ice blue (no anime wallpapers or Hyprland splash)
 - Default user: `vesper` / `vesper` (root is also `vesper`)
-- Hostname: `vesper` — timezone defaults to **Asia/Amman**
-- Hardware extras for the HP Notebook 15s (AMD Vega 3): `amdgpu` + Mesa, AMD
-  microcode (`/boot/amd-ucode.img`), Realtek Wi-Fi/BT firmware
+- Hostname: `vesper` — timezone defaults to **Asia/Amman** (configurable during install)
+- Hardware support: `amdgpu` + Mesa, AMD microcode (`/boot/amd-ucode.img`), and Realtek Wi-Fi/BT firmware included out of the box
+
+## Screenshots
+
+### Desktop (Hyprland + Waybar)
+![VesperOS 1.0.1 Desktop](releases/screenshots/vesperos-1.0.1-desktop.png)
+
+### App Launcher (fuzzel)
+![VesperOS 1.0.1 Fuzzel](releases/screenshots/vesperos-1.0.1-fuzzel.png)
+
+### Boot Menu (GRUB 2.12)
+![VesperOS GRUB Boot Menu](releases/screenshots/vesperos-grub.png)
 
 ## Flash the ISO to a USB stick
 
-The image is at `releases/vesperos-1.0.1-x86_64.iso`. Verify it first:
+Download `vesperos-1.0.1-x86_64.iso` and `vesperos-1.0.1-x86_64.iso.sha256` from
+[Releases](https://github.com/rawanaljarazi-create/vesper-os/releases). Verify the
+checksum first:
 
 ```bash
-sha256sum -c releases/vesperos-1.0.1-x86_64.iso.sha256
+sha256sum -c vesperos-1.0.1-x86_64.iso.sha256
 ```
 
-**dd** (replace `sdX` with your USB device — this erases that disk):
+**Supported USB flashers (Windows, macOS, Linux):**
+- **Rufus** (Windows — choose **DD Image mode** if prompted)
+- **Balena Etcher**
+- **Raspberry Pi Imager**
+- **Ventoy** (copy the ISO onto a Ventoy USB and boot from its menu; BIOS and UEFI are both supported)
+- **dd** (Linux/macOS — replace `sdX` with your USB device; this erases that disk):
 
 ```bash
-sudo dd if=releases/vesperos-1.0.1-x86_64.iso of=/dev/sdX bs=4M status=progress conv=fsync
+sudo dd if=vesperos-1.0.1-x86_64.iso of=/dev/sdX bs=4M status=progress conv=fsync
 ```
 
-**Balena Etcher**, **Raspberry Pi Imager**, or **Mint’s USB Image Writer** also
-work: pick the ISO and the USB stick, then flash.
+## Try it in a VM (VirtualBox, VMware, QEMU)
 
-**Ventoy:** copy `vesperos-1.0.1-x86_64.iso` onto a Ventoy USB and boot it from
-the Ventoy menu. BIOS and UEFI are both supported.
-
-## Try it in QEMU (Linux Mint / Ubuntu)
+- **VirtualBox / VMware:** Create a 64-bit Linux VM (2+ GB RAM, 2+ vCPUs), attach
+  `vesperos-1.0.1-x86_64.iso` as the optical drive, and boot. Enable 3D acceleration
+  if available, or choose **safe graphics** in the GRUB menu.
+- **QEMU:**
 
 ```bash
-sudo apt install qemu-system-x86
-qemu-system-x86_64 -m 2048 -smp 2 -cdrom releases/vesperos-1.0.1-x86_64.iso -boot d -vga virtio
+qemu-system-x86_64 -m 2048 -smp 2 -cdrom vesperos-1.0.1-x86_64.iso -boot d -vga virtio
 ```
 
-Add `-enable-kvm` if `/dev/kvm` is available (much faster). For a serial-only
-smoke test:
+Add `-enable-kvm` on Linux hosts with `/dev/kvm` for near-native speed. For a
+serial-only smoke test:
 
 ```bash
 ./scripts/make-iso.sh test
@@ -48,7 +63,9 @@ smoke test:
 python3 scripts/qemu-boot-test.py releases/vesperos-1.0.1-x86_64.iso
 ```
 
-Rebuild the ISO from this tree with `./scripts/make-iso.sh` (needs `xorriso`,
+## Build from source
+
+Rebuild the ISO from this tree with `./scripts/make-iso.sh` (requires `xorriso`,
 `squashfs-tools`, `grub-pc-bin`, `grub-efi-amd64-bin`, `mtools`, `cpio`, `zstd`).
 `SKIP_TEST=1` skips the QEMU check. Work files live in `stage/` (safe to delete).
 
@@ -62,7 +79,7 @@ Rebuild the ISO from this tree with `./scripts/make-iso.sh` (needs `xorriso`,
 Change both after you install to disk (`passwd` and `doas passwd`).
 
 On a machine with a GPU, greetd autologins `vesper` into Hyprland. On a
-headless/serial console (or QEMU without a DRM device), you get a text login
+headless/serial console (or a VM without a DRM device), you get a text login
 instead — start the desktop with `vesper-ctl desktop start` or
 `vesper-ctl desktop safe` (software rendering). The GRUB entry **safe graphics**
 forces that path (`vesper.safe=1`).
@@ -109,13 +126,13 @@ This is a **real VesperOS installer** (not `setup-alpine`). It:
 2. Lets you pick a target disk, then asks you to type that device path to confirm
 3. Partitions (UEFI: EFI + ext4 root; BIOS: bootable MBR ext4 root)
 4. Copies this VesperOS system onto the disk (desktop, firmware, configs, accounts)
-5. Writes `/etc/fstab`, hostname, timezone (default Asia/Amman)
+5. Writes `/etc/fstab`, hostname, and timezone
 6. Builds an initramfs and installs GRUB so the disk boots on its own
 
 Preview without writing: `vesper-install --dry-run` or
 `vesper-install --disk /dev/sda --dry-run`.
 
-**The chosen disk is erased.** Use a spare drive, not the live USB.
+**The chosen disk is erased.** Use a spare drive or virtual disk, not the live USB.
 
 ## Layout
 
@@ -125,14 +142,3 @@ scripts/     make-iso.sh, wallpaper generator, live initramfs, QEMU test
 releases/    finished ISO + SHA256
 stage/       temporary rootfs / squashfs (safe to delete after a build)
 ```
-
-## Screenshots
-
-### Desktop (Hyprland + Waybar)
-![VesperOS 1.0.1 Desktop](releases/screenshots/vesperos-1.0.1-desktop.png)
-
-### App Launcher (fuzzel)
-![VesperOS 1.0.1 Fuzzel](releases/screenshots/vesperos-1.0.1-fuzzel.png)
-
-### Boot Menu (GRUB 2.12)
-![VesperOS GRUB Boot Menu](releases/screenshots/vesperos-grub.png)
