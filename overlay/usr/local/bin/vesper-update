@@ -4,7 +4,7 @@
 # without repartitioning, formatting, or touching user data.
 set -eu
 
-SCRIPT_VERSION="2.0.0"
+SCRIPT_VERSION="2.0.1"
 REPO="${VESPER_UPDATE_REPO:-rawanaljarazi-create/vesper-os}"
 API_URL="https://api.github.com/repos/${REPO}/releases/latest"
 UA="vesper-update/${SCRIPT_VERSION}"
@@ -438,7 +438,7 @@ set menu_color_normal=light-cyan/black
 set menu_color_highlight=black/light-cyan
 search --no-floppy --fs-uuid --set=root $_uuid
 menuentry "VesperOS $_ver" {
-	linux /boot/vmlinuz-lts root=UUID=$_uuid rw quiet rootfstype=ext4
+	linux /boot/vmlinuz-lts root=UUID=$_uuid rw quiet loglevel=3 rootfstype=ext4
 	initrd ${_ucode}/boot/initramfs-lts
 }
 menuentry "VesperOS $_ver (verbose)" {
@@ -446,7 +446,7 @@ menuentry "VesperOS $_ver (verbose)" {
 	initrd ${_ucode}/boot/initramfs-lts
 }
 menuentry "VesperOS $_ver (safe graphics)" {
-	linux /boot/vmlinuz-lts root=UUID=$_uuid rw quiet rootfstype=ext4 vesper.safe=1
+	linux /boot/vmlinuz-lts root=UUID=$_uuid rw quiet loglevel=3 rootfstype=ext4 vesper.safe=1
 	initrd ${_ucode}/boot/initramfs-lts
 }
 GCFG
@@ -486,6 +486,15 @@ migrate_to_current() {
 			log "restoring installed greetd config (removing live autologin)"
 			cp /usr/share/vesper/greetd.toml /etc/greetd/config.toml
 		fi
+	fi
+	# Greeter log: cage/wlroots must not paint the TTY. greetd needs to write it.
+	mkdir -p /var/log
+	touch /var/log/greetd-greeter.log 2>/dev/null || true
+	if [ -f /var/log/greetd-greeter.log ]; then
+		if command -v getent >/dev/null 2>&1 && getent passwd greetd >/dev/null 2>&1; then
+			chown greetd:greetd /var/log/greetd-greeter.log 2>/dev/null || true
+		fi
+		chmod 0640 /var/log/greetd-greeter.log 2>/dev/null || true
 	fi
 }
 

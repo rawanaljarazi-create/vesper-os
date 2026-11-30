@@ -1,5 +1,5 @@
 #!/bin/sh
-# make-iso.sh — build VesperOS 2.0.0, a bootable Alpine + Hyprland live ISO
+# make-iso.sh — build VesperOS 2.0.1, a bootable Alpine + Hyprland live ISO
 # Usage:
 #   ./scripts/make-iso.sh            # build + QEMU serial smoke test
 #   ./scripts/make-iso.sh build      # build only
@@ -15,7 +15,7 @@ ISOTREE="$STAGE/iso-tree"
 INITRAMFS_DIR="$STAGE/initramfs"
 RELEASES="$REPO/releases"
 OVERLAY="$REPO/overlay"
-ISO="$RELEASES/vesperos-2.0.0-x86_64.iso"
+ISO="$RELEASES/vesperos-2.0.1-x86_64.iso"
 ALPINE_VERSION="${ALPINE_VERSION:-3.24.4}"
 ALPINE_BRANCH="${ALPINE_BRANCH:-v3.24}"
 MINIROOTFS="alpine-minirootfs-${ALPINE_VERSION}-x86_64.tar.gz"
@@ -355,6 +355,14 @@ apply_overlay_and_config() {
 			chown root:root /etc/doas.conf
 			chmod 0600 /etc/doas.conf
 		fi
+
+		# Greeter compositor log (writable by user greetd)
+		mkdir -p /var/log
+		touch /var/log/greetd-greeter.log
+		if id greetd >/dev/null 2>&1; then
+			chown greetd:greetd /var/log/greetd-greeter.log
+		fi
+		chmod 0640 /var/log/greetd-greeter.log
 	'
 	restore_setuid_bits
 }
@@ -475,7 +483,7 @@ pack_iso() {
 	$SUDO chmod 644 "$ISOTREE/boot/vmlinuz-lts" "$ISOTREE/boot/initramfs-vesper"
 	$SUDO chown "$USER:$USER" "$ISOTREE/boot/vmlinuz-lts" "$ISOTREE/boot/initramfs-vesper" 2>/dev/null || true
 
-	echo "VesperOS 2.0.0 (Alpine $ALPINE_VERSION)" > "$ISOTREE/vesperos.version"
+	echo "VesperOS 2.0.1 (Alpine $ALPINE_VERSION)" > "$ISOTREE/vesperos.version"
 	cp "$OVERLAY/etc/os-release" "$ISOTREE/vesperos-release"
 
 	# Exclude runtime mountpoints and junk from the squashfs

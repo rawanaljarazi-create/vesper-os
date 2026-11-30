@@ -1,10 +1,22 @@
 #!/bin/sh
-if [ -e /run/vesper-live ] || [ -d /media/vesper-iso/live ]; then
-	msg="VesperOS 2.0.0 live is ready.  login: vesper / vesper"
-else
-	msg="VesperOS 2.0.0 is ready.  login: vesper / vesper"
+# Announce readiness on the serial console only. Never write to tty1 —
+# greetd (or the session) owns that VT. Do not print default credentials
+# on an installed system.
+ver=""
+if [ -f /etc/os-release ]; then
+	ver=$(awk -F= '$1=="VERSION_ID"{v=$2; gsub(/"/,"",v); print v; exit}' /etc/os-release)
 fi
-for dev in /dev/ttyS0 /dev/console /dev/tty1; do
+ver=${ver:-2.0.1}
+
+if [ -e /run/vesper-live ] || [ -d /media/vesper-iso/live ] || [ -d /.live ]; then
+	msg="VesperOS ${ver} live is ready.  login: vesper / vesper"
+else
+	msg="VesperOS ${ver} is ready."
+fi
+
+# ttyS0 is used for headless / QEMU checks. Skip tty1 and the kernel console
+# (console often aliases tty1 on real hardware).
+for dev in /dev/ttyS0; do
 	[ -w "$dev" ] || continue
 	printf '\n%s\n' "$msg" > "$dev" 2>/dev/null || true
 done

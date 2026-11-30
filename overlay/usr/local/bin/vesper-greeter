@@ -1,15 +1,85 @@
 #!/bin/sh
 # Graphical greeter when a DRM GPU is present; otherwise agreety on the TTY.
+# Under cage, gtkgreet must NOT use -l (layer-shell): that commits a 0x0
+# xdg surface and leaves a stuck screen with no login UI. If the compositor
+# or gtkgreet exits within a few seconds, fall back to agreety so login
+# always works. Compositor logs go to a file, not the TTY.
 set -eu
+
 export XDG_SESSION_TYPE="${XDG_SESSION_TYPE:-wayland}"
 export GTK_THEME="${GTK_THEME:-Vesper:dark}"
 export GTK_APPLICATION_PREFER_DARK_THEME=1
-if [ -e /dev/dri/card0 ] || [ -e /dev/dri/renderD128 ]; then
-	if command -v cage >/dev/null 2>&1 && command -v gtkgreet >/dev/null 2>&1; then
-		exec cage -s -- gtkgreet -l -c /usr/share/vesper/gtkgreet.css
+
+LOG=/var/log/greetd-greeter.log
+SELFTEST=0
+[ "${VESPER_GREETER_SELFTEST:-}" = "1" ] && SELFTEST=1
+
+prepare_log() {
+	if [ -w "$LOG" ] 2>/dev/null || { [ -d /var/log ] && touch "$LOG" 2>/dev/null; }; then
+		return 0
+	fi
+	LOG="${TMPDIR:-/tmp}/greetd-greeter.log"
+	touch "$LOG" 2>/dev/null || LOG=/dev/null
+}
+
+log_msg() {
+	printf '%s\n' "$*" >>"$LOG" 2>/dev/null || true
+}
+
+run_agreety() {
+	if [ "$SELFTEST" -eq 1 ]; then
+		echo "AGREE_FALLBACK=ok"
+		exit 0
+	fi
+	if command -v agreety >/dev/null 2>&1; then
+		exec agreety --cmd /usr/local/bin/vesper-session
+	fi
+	exec /bin/ash -l
+}
+
+# Returns after cage/gtkgreet exits. Must not exec: the caller watches it.
+run_graphical() {
+	if [ "$SELFTEST" -eq 1 ]; then
+		echo "vesper-greeter: self-test, simulating an early graphical failure" >>"$LOG"
+		return 1
+	fi
+	# -s allows VT switching (Ctrl+Alt+Fn). gtkgreet is a normal xdg
+	# client under cage (no -l). Xwayland is not required; its missing
+	# binary is only a log line, not a reason to fail.
+	cage -s -- gtkgreet -c /usr/share/vesper/gtkgreet.css
+}
+
+if [ "$SELFTEST" -eq 1 ] || [ -e /dev/dri/card0 ] || [ -e /dev/dri/renderD128 ]; then
+	if [ "$SELFTEST" -eq 1 ] || { command -v cage >/dev/null 2>&1 && command -v gtkgreet >/dev/null 2>&1; }; then
+		prepare_log
+		cage_pid=
+		cleanup() {
+			if [ -n "${cage_pid:-}" ] && kill -0 "$cage_pid" 2>/dev/null; then
+				kill "$cage_pid" 2>/dev/null || true
+				wait "$cage_pid" 2>/dev/null || true
+			fi
+		}
+		trap cleanup EXIT INT TERM HUP
+		# stdin from /dev/null; all compositor chatter stays in the log
+		run_graphical >>"$LOG" 2>&1 </dev/null &
+		cage_pid=$!
+		n=0
+		while [ "$n" -lt 5 ]; do
+			if ! kill -0 "$cage_pid" 2>/dev/null; then
+				wait "$cage_pid" 2>/dev/null || true
+				cage_pid=
+				trap - EXIT INT TERM HUP
+				log_msg "vesper-greeter: graphical greeter failed early, falling back to agreety"
+				run_agreety
+			fi
+			sleep 1
+			n=$((n + 1))
+		done
+		wait "$cage_pid"
+		rc=$?
+		cage_pid=
+		trap - EXIT INT TERM HUP
+		exit "$rc"
 	fi
 fi
-if command -v agreety >/dev/null 2>&1; then
-	exec agreety --cmd /usr/local/bin/vesper-session
-fi
-exec /bin/ash -l
+run_agreety

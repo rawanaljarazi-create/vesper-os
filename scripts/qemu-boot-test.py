@@ -10,7 +10,7 @@ import time
 
 
 def main() -> int:
-    iso = sys.argv[1] if len(sys.argv) > 1 else "/workspace/vesper-os/releases/vesperos-2.0.0-x86_64.iso"
+    iso = sys.argv[1] if len(sys.argv) > 1 else "/workspace/vesper-os/releases/vesperos-2.0.1-x86_64.iso"
     timeout = float(os.environ.get("VESPER_QEMU_TIMEOUT", "240"))
     log_path = sys.argv[2] if len(sys.argv) > 2 else "/workspace/vesper-os/stage/qemu-boot.log"
 
@@ -69,6 +69,14 @@ def main() -> int:
         "test -x /usr/local/bin/vesper-session && echo SESSION=ok\n"
         "test -x /usr/local/bin/vesper-gui && echo GUI=ok\n"
         "test -x /usr/local/bin/vesper-greeter && echo GREETER=ok\n"
+        "grep -F 'gtkgreet -l' /usr/local/bin/vesper-greeter >/dev/null && echo GREETER_LAYER=bad || echo GREETER_LAYER=ok\n"
+        "grep -q greetd-greeter.log /usr/local/bin/vesper-greeter && echo GREETER_LOG=ok\n"
+        "grep -q 'cage -s' /usr/local/bin/vesper-greeter && echo GREETER_CAGE=ok\n"
+        "VESPER_GREETER_SELFTEST=1 /usr/local/bin/vesper-greeter; echo GREETER_SELFTEST:$?\n"
+        "grep -q /dev/tty1 /etc/local.d/vesper-ready.start && echo READY_TTY1=bad || echo READY_TTY1=ok\n"
+        "grep -q 'quiet loglevel=3' /usr/share/grub/grub.cfg && echo GRUB_LOGLEVEL=ok\n"
+        "grep -q 'quiet loglevel=3' /usr/local/bin/vesper-update && echo UPDATE_GRUB=ok\n"
+        "test -f /var/log/greetd-greeter.log && echo GREETER_LOGFILE=ok\n"
         "command -v python3; command -v gtkgreet; command -v cage\n"
         "test -f /usr/share/themes/Vesper/gtk-3.0/gtk.css && echo THEME=ok\n"
         "grep -q initial_session /usr/share/vesper/greetd.toml && echo GREETD_INSTALLED=bad || echo GREETD_INSTALLED=ok\n"
@@ -201,9 +209,9 @@ def main() -> int:
     ok = True
     reasons = []
     block = data.split("VESPEROS_VERIFY_BEGIN", 1)[-1] if "VESPEROS_VERIFY_BEGIN" in data else data
-    if "PRETTY_NAME=" not in data or "VesperOS 2.0.0" not in data:
+    if "PRETTY_NAME=" not in data or "VesperOS 2.0.1" not in data:
         ok = False
-        reasons.append("os-release did not report VesperOS 2.0.0")
+        reasons.append("os-release did not report VesperOS 2.0.1")
     if "HYPR_CONF=ok" not in data:
         ok = False
         reasons.append("Hyprland config not confirmed")
@@ -216,6 +224,24 @@ def main() -> int:
     if "GREETER=ok" not in data:
         ok = False
         reasons.append("vesper-greeter missing")
+    if "GREETER_LAYER=ok" not in data:
+        ok = False
+        reasons.append("gtkgreet still uses layer-shell (-l) under cage")
+    if "GREETER_LOG=ok" not in data or "GREETER_LOGFILE=ok" not in data:
+        ok = False
+        reasons.append("greeter log redirect / log file missing")
+    if "GREETER_CAGE=ok" not in data:
+        ok = False
+        reasons.append("cage -s not used")
+    if "AGREE_FALLBACK=ok" not in data or "GREETER_SELFTEST:0" not in data:
+        ok = False
+        reasons.append("greeter automatic fallback to agreety failed")
+    if "READY_TTY1=ok" not in data:
+        ok = False
+        reasons.append("vesper-ready.start still writes to tty1")
+    if "GRUB_LOGLEVEL=ok" not in data or "UPDATE_GRUB=ok" not in data:
+        ok = False
+        reasons.append("quiet loglevel=3 missing from GRUB templates")
     if "THEME=ok" not in data:
         ok = False
         reasons.append("Vesper GTK theme missing")

@@ -3,7 +3,7 @@
 # Copies the live rootfs (not vanilla Alpine) and installs GRUB.
 set -eu
 
-VERSION="2.0.0"
+VERSION="2.0.1"
 YES=0
 DRY=0
 DISK=""
@@ -446,7 +446,7 @@ set menu_color_normal=light-cyan/black
 set menu_color_highlight=black/light-cyan
 search --no-floppy --fs-uuid --set=root \${ROOT_UUID}
 menuentry "VesperOS $VERSION" {
-	linux /boot/vmlinuz-lts root=UUID=\${ROOT_UUID} rw quiet rootfstype=ext4
+	linux /boot/vmlinuz-lts root=UUID=\${ROOT_UUID} rw quiet loglevel=3 rootfstype=ext4
 	initrd \${UCODE}/boot/initramfs-lts
 }
 menuentry "VesperOS $VERSION (verbose)" {
@@ -454,7 +454,7 @@ menuentry "VesperOS $VERSION (verbose)" {
 	initrd \${UCODE}/boot/initramfs-lts
 }
 menuentry "VesperOS $VERSION (safe graphics)" {
-	linux /boot/vmlinuz-lts root=UUID=\${ROOT_UUID} rw quiet rootfstype=ext4 vesper.safe=1
+	linux /boot/vmlinuz-lts root=UUID=\${ROOT_UUID} rw quiet loglevel=3 rootfstype=ext4 vesper.safe=1
 	initrd \${UCODE}/boot/initramfs-lts
 }
 GCFG
