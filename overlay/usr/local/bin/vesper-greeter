@@ -43,10 +43,12 @@ run_graphical() {
 		echo "vesper-greeter: self-test, simulating an early graphical failure" >>"$LOG"
 		return 1
 	fi
-	# -s allows VT switching (Ctrl+Alt+Fn). gtkgreet is a normal xdg
-	# client under cage (no -l). Xwayland is not required; its missing
-	# binary is only a log line, not a reason to fail.
-	cage -s -- gtkgreet -c /usr/share/vesper/gtkgreet.css
+	# cage -s: allow VT switching (Ctrl+Alt+Fn).
+	# gtkgreet -s: CSS stylesheet. Do not pass -c for the CSS path;
+	# gtkgreet's -c is the command to run on login (that caused
+	# "gtkgreet.css: permission denied"). No -l under cage (0x0 surface).
+	# Xwayland is not required; a missing binary is only a log line.
+	cage -s -- gtkgreet -s /usr/share/vesper/gtkgreet.css -b /usr/share/vesper/wallpaper.png
 }
 
 if [ "$SELFTEST" -eq 1 ] || [ -e /dev/dri/card0 ] || [ -e /dev/dri/renderD128 ]; then

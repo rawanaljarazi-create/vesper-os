@@ -10,7 +10,7 @@ import time
 
 
 def main() -> int:
-    iso = sys.argv[1] if len(sys.argv) > 1 else "/workspace/vesper-os/releases/vesperos-2.0.1-x86_64.iso"
+    iso = sys.argv[1] if len(sys.argv) > 1 else "/workspace/vesper-os/releases/vesperos-2.0.2-x86_64.iso"
     timeout = float(os.environ.get("VESPER_QEMU_TIMEOUT", "240"))
     log_path = sys.argv[2] if len(sys.argv) > 2 else "/workspace/vesper-os/stage/qemu-boot.log"
 
@@ -70,6 +70,8 @@ def main() -> int:
         "test -x /usr/local/bin/vesper-gui && echo GUI=ok\n"
         "test -x /usr/local/bin/vesper-greeter && echo GREETER=ok\n"
         "grep -F 'gtkgreet -l' /usr/local/bin/vesper-greeter >/dev/null && echo GREETER_LAYER=bad || echo GREETER_LAYER=ok\n"
+        "grep -F 'gtkgreet -c /usr/share/vesper/gtkgreet.css' /usr/local/bin/vesper-greeter >/dev/null && echo GREETER_STYLE=bad || echo GREETER_STYLE_NOTCMD=ok\n"
+        "grep -q -- 'gtkgreet -s /usr/share/vesper/gtkgreet.css' /usr/local/bin/vesper-greeter && echo GREETER_STYLE=ok\n"
         "grep -q greetd-greeter.log /usr/local/bin/vesper-greeter && echo GREETER_LOG=ok\n"
         "grep -q 'cage -s' /usr/local/bin/vesper-greeter && echo GREETER_CAGE=ok\n"
         "VESPER_GREETER_SELFTEST=1 /usr/local/bin/vesper-greeter; echo GREETER_SELFTEST:$?\n"
@@ -209,9 +211,9 @@ def main() -> int:
     ok = True
     reasons = []
     block = data.split("VESPEROS_VERIFY_BEGIN", 1)[-1] if "VESPEROS_VERIFY_BEGIN" in data else data
-    if "PRETTY_NAME=" not in data or "VesperOS 2.0.1" not in data:
+    if "PRETTY_NAME=" not in data or "VesperOS 2.0.2" not in data:
         ok = False
-        reasons.append("os-release did not report VesperOS 2.0.1")
+        reasons.append("os-release did not report VesperOS 2.0.2")
     if "HYPR_CONF=ok" not in data:
         ok = False
         reasons.append("Hyprland config not confirmed")
@@ -227,6 +229,9 @@ def main() -> int:
     if "GREETER_LAYER=ok" not in data:
         ok = False
         reasons.append("gtkgreet still uses layer-shell (-l) under cage")
+    if "GREETER_STYLE=ok" not in data or "GREETER_STYLE_NOTCMD=ok" not in data:
+        ok = False
+        reasons.append("gtkgreet stylesheet flag is wrong (-s is style, -c is command)")
     if "GREETER_LOG=ok" not in data or "GREETER_LOGFILE=ok" not in data:
         ok = False
         reasons.append("greeter log redirect / log file missing")
