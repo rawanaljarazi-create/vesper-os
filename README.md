@@ -2,7 +2,7 @@
   <img src="assets/vesperos-logo.jpg" alt="VesperOS logo" width="160" />
 </p>
 
-# VesperOS 1.0.1
+# VesperOS
 
 A custom **Alpine Linux** live (and installable) system with a clean, minimal
 **Hyprland** (Wayland) desktop. Built as a hybrid BIOS+UEFI x86_64 ISO.
@@ -28,22 +28,23 @@ A custom **Alpine Linux** live (and installable) system with a clean, minimal
 ## Screenshots
 
 ### Desktop (Hyprland + Waybar)
-![VesperOS 1.0.1 Desktop](releases/screenshots/vesperos-1.0.1-desktop.png)
+![VesperOS Desktop](releases/screenshots/vesperos-1.0.1-desktop.png)
 
 ### App Launcher (fuzzel)
-![VesperOS 1.0.1 Fuzzel](releases/screenshots/vesperos-1.0.1-fuzzel.png)
+![VesperOS App Launcher](releases/screenshots/vesperos-1.0.1-fuzzel.png)
 
 ### Boot Menu (GRUB 2.12)
 ![VesperOS GRUB Boot Menu](releases/screenshots/vesperos-grub.png)
 
 ## Flash the ISO to a USB stick
 
-Download `vesperos-1.0.1-x86_64.iso` and `vesperos-1.0.1-x86_64.iso.sha256` from
-[Releases](https://github.com/rawanaljarazi-create/vesper-os/releases). Verify the
-checksum first:
+Download the latest hybrid BIOS + UEFI x86_64 ISO (~694 MiB) and its SHA256
+checksum from the
+[latest release](https://github.com/rawanaljarazi-create/vesper-os/releases/latest).
+Verify the checksum first:
 
 ```bash
-sha256sum -c vesperos-1.0.1-x86_64.iso.sha256
+sha256sum -c vesperos-*-x86_64.iso.sha256
 ```
 
 **Supported USB flashers (Windows, macOS, Linux):**
@@ -54,18 +55,18 @@ sha256sum -c vesperos-1.0.1-x86_64.iso.sha256
 - **dd** (Linux/macOS — replace `sdX` with your USB device; this erases that disk):
 
 ```bash
-sudo dd if=vesperos-1.0.1-x86_64.iso of=/dev/sdX bs=4M status=progress conv=fsync
+sudo dd if=vesperos-x86_64.iso of=/dev/sdX bs=4M status=progress conv=fsync
 ```
 
 ## Try it in a VM (VirtualBox, VMware, QEMU)
 
 - **VirtualBox / VMware:** Create a 64-bit Linux VM (2+ GB RAM, 2+ vCPUs), attach
-  `vesperos-1.0.1-x86_64.iso` as the optical drive, and boot. Enable 3D acceleration
+  `vesperos-x86_64.iso` as the optical drive, and boot. Enable 3D acceleration
   if available, or choose **safe graphics** in the GRUB menu.
 - **QEMU:**
 
 ```bash
-qemu-system-x86_64 -m 2048 -smp 2 -cdrom vesperos-1.0.1-x86_64.iso -boot d -vga virtio
+qemu-system-x86_64 -m 2048 -smp 2 -cdrom vesperos-x86_64.iso -boot d -vga virtio
 ```
 
 Add `-enable-kvm` on Linux hosts with `/dev/kvm` for near-native speed. For a
@@ -74,7 +75,7 @@ serial-only smoke test:
 ```bash
 ./scripts/make-iso.sh test
 # or:
-python3 scripts/qemu-boot-test.py releases/vesperos-1.0.1-x86_64.iso
+python3 scripts/qemu-boot-test.py releases/vesperos-x86_64.iso
 ```
 
 ## Build from source

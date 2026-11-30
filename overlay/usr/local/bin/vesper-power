@@ -12,13 +12,13 @@ case "$choice" in
 		command -v hyprctl >/dev/null 2>&1 && hyprctl dispatch exit
 		;;
 	Reboot|reboot)
-		if command -v doas >/dev/null 2>&1; then doas reboot
-		else reboot
+		if command -v doas >/dev/null 2>&1; then doas /sbin/reboot
+		else /sbin/reboot
 		fi
 		;;
 	Shutdown|shutdown|Poweroff|poweroff)
-		if command -v doas >/dev/null 2>&1; then doas poweroff
-		else poweroff
+		if command -v doas >/dev/null 2>&1; then doas /sbin/poweroff
+		else /sbin/poweroff
 		fi
 		;;
 	*) exit 0 ;;

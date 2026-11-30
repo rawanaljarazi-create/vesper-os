@@ -1,4 +1,0 @@
-# VesperOS: autologin on the serial console (QEMU / headless)
-baud=115200
-term_type=vt100
-agetty_options="--autologin vesper --noclear -L"

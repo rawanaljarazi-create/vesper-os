@@ -1,9 +1,10 @@
 #!/bin/sh
-# make-iso.sh — build VesperOS 1.0.1, a bootable Alpine + Hyprland live ISO
+# make-iso.sh — build VesperOS 1.0.2, a bootable Alpine + Hyprland live ISO
 # Usage:
 #   ./scripts/make-iso.sh            # build + QEMU serial smoke test
 #   ./scripts/make-iso.sh build      # build only
 #   ./scripts/make-iso.sh test       # test an existing ISO
+#   ./scripts/make-iso.sh pack       # re-apply overlay + squashfs + ISO (no apk)
 #   SKIP_TEST=1 ./scripts/make-iso.sh
 set -eu
 
@@ -14,7 +15,7 @@ ISOTREE="$STAGE/iso-tree"
 INITRAMFS_DIR="$STAGE/initramfs"
 RELEASES="$REPO/releases"
 OVERLAY="$REPO/overlay"
-ISO="$RELEASES/vesperos-1.0.1-x86_64.iso"
+ISO="$RELEASES/vesperos-1.0.2-x86_64.iso"
 ALPINE_VERSION="${ALPINE_VERSION:-3.24.4}"
 ALPINE_BRANCH="${ALPINE_BRANCH:-v3.24}"
 MINIROOTFS="alpine-minirootfs-${ALPINE_VERSION}-x86_64.tar.gz"
@@ -94,7 +95,7 @@ install_packages() {
 		apk update
 		apk upgrade --no-interactive --available || apk upgrade --available
 		apk add --no-interactive \
-			alpine-base openrc openrc-init alpine-conf \
+			alpine-base openrc alpine-conf \
 			doas sudo shadow util-linux util-linux-misc agetty kmod \
 			eudev eudev-openrc \
 			tzdata ca-certificates kbd musl-locales \
@@ -119,6 +120,7 @@ install_packages() {
 			networkmanager-wifi networkmanager-bluetooth networkmanager-openrc \
 			bluez bluez-openrc \
 			grim slurp wl-clipboard brightnessctl \
+			acpi acpid acpid-openrc upower upower-udev \
 			pipewire pipewire-pulse wireplumber wireplumber-logind \
 			font-dejavu font-jetbrains-mono font-nerd-fonts-symbols font-awesome-free \
 			adwaita-icon-theme \
@@ -131,11 +133,112 @@ install_packages() {
 	'
 }
 
+
+restore_setuid_bits() {
+	# Linux/BusyBox `chown` clears setuid/setgid bits. apply_overlay_and_config
+	# runs `chown -R root:root` on /etc /usr /bin /sbin /opt /boot, which
+	# dropped doas/sudo/passwd/pkexec/etc to 0755 and broke the power menu
+	# ("doas: not installed setuid"). Re-apply the modes and original uid:gid
+	# recorded in the Alpine apk database, plus a critical fallback list, so
+	# the bits are present on the rootfs and stored in rootfs.squashfs.
+	log "restoring setuid/setgid bits (chown -R strips them)"
+	$SUDO python3 - "$ROOTFS" <<'ENDRESTORE'
+import os
+import sys
+
+rootfs = sys.argv[1]
+db = os.path.join(rootfs, "lib/apk/db/installed")
+entries = []  # (path, uid, gid, mode), apk first
+
+def group_id(name, default):
+    grp = os.path.join(rootfs, "etc/group")
+    try:
+        with open(grp, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                parts = line.split(":")
+                if parts and parts[0] == name and len(parts) > 2:
+                    return int(parts[2])
+    except OSError:
+        pass
+    return default
+
+if os.path.isfile(db):
+    curdir = ""
+    curfile = ""
+    with open(db, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            line = line.rstrip("\n")
+            if line.startswith("F:"):
+                curdir = line[2:]
+            elif line.startswith("R:"):
+                curfile = line[2:]
+            elif line.startswith("a:"):
+                parts = line[2:].split(":")
+                if len(parts) < 3 or not curfile:
+                    continue
+                try:
+                    uid = int(parts[0])
+                    gid = int(parts[1])
+                    mode = int(parts[2], 8)
+                except ValueError:
+                    continue
+                if mode & 0o6000:
+                    path = "/" + curdir.strip("/") + "/" + curfile
+                    entries.append((path, uid, gid, mode))
+
+have = {e[0] for e in entries}
+fallbacks = [
+    ("/usr/bin/doas", 0, 0, 0o4755),
+    ("/usr/bin/sudo", 0, 0, 0o4755),
+    ("/usr/bin/passwd", 0, 0, 0o4755),
+    ("/usr/bin/chage", 0, 0, 0o4755),
+    ("/usr/bin/chfn", 0, 0, 0o4755),
+    ("/usr/bin/chsh", 0, 0, 0o4755),
+    ("/usr/bin/gpasswd", 0, 0, 0o4755),
+    ("/usr/bin/pkexec", 0, 0, 0o4755),
+    ("/usr/lib/polkit-1/polkit-agent-helper-1", 0, 0, 0o4755),
+    ("/usr/bin/fusermount3", 0, 0, 0o4755),
+    ("/bin/mount", 0, 0, 0o4755),
+    ("/bin/umount", 0, 0, 0o4755),
+    ("/bin/bbsuid", 0, 0, 0o4111),
+    ("/usr/libexec/dbus-daemon-launch-helper", 0, group_id("messagebus", 101), 0o4750),
+    ("/usr/sbin/unix_chkpwd", 0, group_id("shadow", 42), 0o2755),
+    ("/usr/bin/wall", 0, group_id("tty", 5), 0o2755),
+]
+for item in fallbacks:
+    if item[0] not in have:
+        entries.append(item)
+        have.add(item[0])
+
+restored = 0
+for path, uid, gid, mode in entries:
+    full = rootfs + path
+    if os.path.islink(full):
+        continue
+    if not os.path.exists(full):
+        print(f"  skip missing {path}", file=sys.stderr)
+        continue
+    os.chown(full, uid, gid)
+    os.chmod(full, mode)
+    st = os.stat(full)
+    print(f"  restored {oct(mode)} {uid}:{gid} {path}  (now {oct(st.st_mode & 0o7777)})")
+    restored += 1
+print(f"restored {restored} setuid/setgid files")
+if restored == 0:
+    sys.exit("error: no setuid/setgid files were restored")
+ENDRESTORE
+	# doas refuses to run if doas.conf is not root-owned and only writable by root
+	if [ -f "$ROOTFS/etc/doas.conf" ]; then
+		$SUDO chown root:root "$ROOTFS/etc/doas.conf"
+		$SUDO chmod 0600 "$ROOTFS/etc/doas.conf"
+	fi
+}
+
 apply_overlay_and_config() {
 	log "applying VesperOS overlay and live configuration"
 	# Prefer rsync; fall back to tar
 	if command -v rsync >/dev/null 2>&1; then
-		$SUDO rsync -a "$OVERLAY/" "$ROOTFS/"
+		$SUDO rsync -a --chown=root:root "$OVERLAY/" "$ROOTFS/"
 	else
 		$SUDO tar -C "$OVERLAY" -cf - . | $SUDO tar -C "$ROOTFS" -xf -
 	fi
@@ -196,20 +299,14 @@ apply_overlay_and_config() {
 			[ -x /etc/init.d/$svc ] && rc-update add $svc boot 2>/dev/null || true
 		done
 		rc-update del dhcpcd default 2>/dev/null || true
-		for svc in dbus elogind greetd iwd networkmanager bluetooth chronyd haveged local; do
+		for svc in dbus elogind acpid greetd iwd networkmanager bluetooth chronyd haveged local; do
 			[ -x /etc/init.d/$svc ] && rc-update add $svc default 2>/dev/null || true
 		done
 
-		# openrc-init does not spawn /etc/inittab gettys — use agetty services
-		if [ -x /etc/init.d/agetty ]; then
-			ln -sfn /etc/init.d/agetty /etc/init.d/agetty.ttyS0
-			ln -sfn /etc/init.d/agetty /etc/init.d/agetty.tty2
-			rc-update add agetty.ttyS0 default 2>/dev/null || true
-			rc-update add agetty.tty2 default 2>/dev/null || true
-		fi
-		chmod +x /usr/local/bin/vesper-autostart /usr/local/bin/vesper-install /usr/local/bin/vesper-power /usr/local/bin/vesper-ctl /usr/local/bin/vesper-session /usr/local/bin/vesper-waybar /etc/local.d/vesper-ready.start 2>/dev/null || true
+		chmod +x /usr/local/bin/vesper-autostart /usr/local/bin/vesper-install /usr/local/bin/vesper-power /usr/local/bin/vesper-ctl /usr/local/bin/vesper-session /usr/local/bin/vesper-waybar /etc/local.d/vesper-ready.start /etc/acpi/PWRF/00000080 /etc/acpi/handler.sh 2>/dev/null || true
 
-		# inittab: greetd owns tty1; autologin vesper on serial for QEMU
+		# inittab is provided by the overlay (BusyBox init starts OpenRC).
+		# Safety: greetd owns tty1; autologin vesper on serial for QEMU.
 		if [ -f /etc/inittab ]; then
 			sed -i -E "s/^(tty1::)/#\1/" /etc/inittab
 			if grep -qE "^#?ttyS0::" /etc/inittab; then
@@ -219,15 +316,22 @@ apply_overlay_and_config() {
 			fi
 		fi
 
-		# openrc-init as PID 1
-		if [ -x /sbin/openrc-init ]; then
-			ln -sfn /sbin/openrc-init /sbin/init
+		# BusyBox init as PID 1; OpenRC is launched from /etc/inittab
+		if [ -x /bin/busybox ]; then
+			ln -sfn /bin/busybox /sbin/init
 		fi
 
 		# Make sure /etc/init.d/local is enabled for branding restore
 		mkdir -p /etc/local.d
 		chmod +x /etc/local.d/vesper-branding.start 2>/dev/null || true
+
+		# doas.conf: root-owned, mode 0600 (doas is picky about this)
+		if [ -f /etc/doas.conf ]; then
+			chown root:root /etc/doas.conf
+			chmod 0600 /etc/doas.conf
+		fi
 	'
+	restore_setuid_bits
 }
 
 build_initramfs() {
@@ -346,11 +450,14 @@ pack_iso() {
 	$SUDO chmod 644 "$ISOTREE/boot/vmlinuz-lts" "$ISOTREE/boot/initramfs-vesper"
 	$SUDO chown "$USER:$USER" "$ISOTREE/boot/vmlinuz-lts" "$ISOTREE/boot/initramfs-vesper" 2>/dev/null || true
 
-	echo "VesperOS 1.0.1 (Alpine $ALPINE_VERSION)" > "$ISOTREE/vesperos.version"
+	echo "VesperOS 1.0.2 (Alpine $ALPINE_VERSION)" > "$ISOTREE/vesperos.version"
 	cp "$OVERLAY/etc/os-release" "$ISOTREE/vesperos-release"
 
 	# Exclude runtime mountpoints and junk from the squashfs
 	# Also drop the kernel image from the squashfs? keep it; doesn't hurt.
+	# Guarantee setuid bits are on the rootfs right before squashfs packing
+	restore_setuid_bits
+
 	log "mksquashfs (zstd)..."
 	$SUDO mksquashfs "$ROOTFS" "$ISOTREE/live/rootfs.squashfs" \
 		-comp zstd -Xcompression-level 15 \
@@ -368,7 +475,8 @@ pack_iso() {
 	chmod 644 "$ISO"
 	log "ISO written"
 	ls -lh "$ISO"
-	sha256sum "$ISO" | tee "$ISO.sha256"
+	iso_base=$(basename "$ISO")
+	(cd "$(dirname "$ISO")" && sha256sum "$iso_base" | tee "$iso_base.sha256")
 }
 
 run_test() {
@@ -394,7 +502,7 @@ case "$ACTION" in
 	test)
 		run_test
 		;;
-	pack)
+	pack|repack|--repack)
 		# Re-pack ISO from an already-configured rootfs (skips apk)
 		[ -d "$ROOTFS" ] || die "rootfs not found; run build first"
 		apply_overlay_and_config

@@ -37,8 +37,16 @@ if [ ! -f "$conf" ]; then
 	conf="/usr/share/vesper/hypr/hyprland.conf"
 fi
 
-# Prefer dbus-run-session so portals/audio see a session bus
-if command -v dbus-run-session >/dev/null 2>&1; then
-	exec dbus-run-session Hyprland --config "$conf"
+# Launch through start-hyprland (Hyprland 0.54+ watchdog). Arguments after
+# "--" are forwarded to Hyprland; a bare "Hyprland --config" skips the
+# watchdog and triggers the "started without start-hyprland" banner.
+# Keep dbus-run-session so portals/audio see a session bus.
+if command -v start-hyprland >/dev/null 2>&1; then
+	hypr_cmd="start-hyprland -- --config"
+else
+	hypr_cmd="Hyprland --config"
 fi
-exec Hyprland --config "$conf"
+if command -v dbus-run-session >/dev/null 2>&1; then
+	exec dbus-run-session -- $hypr_cmd "$conf"
+fi
+exec $hypr_cmd "$conf"
