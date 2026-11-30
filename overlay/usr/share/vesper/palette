@@ -1,0 +1,10 @@
+# VesperOS evening palette (do not replace — polish only)
+# Name: Vesper = evening
+BG0=#0c1117
+BG1=#141a20
+BG2=#1c252c
+FG=#d7dee6
+MUTED=#8a96a3
+ACCENT=#7dd3fc
+ACCENT_DIM=#1a3344
+BORDER=#2a333c

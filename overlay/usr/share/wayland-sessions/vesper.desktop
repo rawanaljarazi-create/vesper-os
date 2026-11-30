@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=VesperOS
+Comment=Hyprland session
+Exec=/usr/local/bin/vesper-session
+Type=Application
+DesktopNames=Hyprland

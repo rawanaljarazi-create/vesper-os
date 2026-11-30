@@ -1,0 +1,72 @@
+/* VesperOS evening: dark slate / cool gray / ice-blue accent */
+@define-color bg0 #0c1117;
+@define-color bg1 #141a20;
+@define-color bg2 #1c252c;
+@define-color fg #d7dee6;
+@define-color muted #8a96a3;
+@define-color accent #7dd3fc;
+@define-color accent_dim #1a3344;
+@define-color border #2a333c;
+@define-color danger #c98989;
+
+window, .background, dialog, messagedialog {
+  background-color: @bg0;
+  color: @fg;
+}
+headerbar, .titlebar {
+  background-color: @bg1;
+  color: @fg;
+  border-bottom: 1px solid @border;
+}
+button {
+  background-image: none;
+  background-color: @bg1;
+  color: @fg;
+  border: 1px solid @border;
+  border-radius: 6px;
+  padding: 6px 12px;
+}
+button:hover { background-color: @bg2; }
+button:active, button.suggested-action, button.default {
+  background-color: @accent_dim;
+  color: @accent;
+  border-color: @accent;
+}
+entry, textview, textview text {
+  background-color: @bg1;
+  color: @fg;
+  border: 1px solid @border;
+  border-radius: 6px;
+  caret-color: @accent;
+}
+entry:focus { border-color: @accent; }
+label, .label { color: @fg; }
+.dim-label, label.dim { color: @muted; }
+notebook, notebook > header, notebook > header > tabs {
+  background-color: @bg0;
+}
+notebook > header > tabs > tab {
+  background-color: @bg1;
+  color: @muted;
+  padding: 8px 14px;
+}
+notebook > header > tabs > tab:checked {
+  background-color: @bg2;
+  color: @accent;
+}
+scrollbar, scrollbar trough { background-color: @bg0; }
+scrollbar slider { background-color: @border; border-radius: 4px; }
+list, listview, treeview, .view {
+  background-color: @bg0;
+  color: @fg;
+}
+row:selected, list row:selected {
+  background-color: @accent_dim;
+  color: @accent;
+}
+separator { background-color: @border; }
+menubar, menu, popover, tooltip {
+  background-color: @bg1;
+  color: @fg;
+  border: 1px solid @border;
+}

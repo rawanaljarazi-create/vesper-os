@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=VesperOS (safe graphics)
+Comment=Hyprland with software rendering
+Exec=/usr/local/bin/vesper-session --safe
+Type=Application
+DesktopNames=Hyprland

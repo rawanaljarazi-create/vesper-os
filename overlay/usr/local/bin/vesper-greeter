@@ -1,0 +1,15 @@
+#!/bin/sh
+# Graphical greeter when a DRM GPU is present; otherwise agreety on the TTY.
+set -eu
+export XDG_SESSION_TYPE="${XDG_SESSION_TYPE:-wayland}"
+export GTK_THEME="${GTK_THEME:-Vesper:dark}"
+export GTK_APPLICATION_PREFER_DARK_THEME=1
+if [ -e /dev/dri/card0 ] || [ -e /dev/dri/renderD128 ]; then
+	if command -v cage >/dev/null 2>&1 && command -v gtkgreet >/dev/null 2>&1; then
+		exec cage -s -- gtkgreet -l -c /usr/share/vesper/gtkgreet.css
+	fi
+fi
+if command -v agreety >/dev/null 2>&1; then
+	exec agreety --cmd /usr/local/bin/vesper-session
+fi
+exec /bin/ash -l

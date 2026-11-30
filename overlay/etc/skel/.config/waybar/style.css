@@ -7,7 +7,7 @@
 window#waybar {
   background: #141a20;
   color: #d7dee6;
-  border-bottom: 2px solid #8fb4d4;
+  border-bottom: 2px solid #7dd3fc;
 }
 
 #custom-launcher {
@@ -37,7 +37,7 @@ window#waybar {
 }
 
 #workspaces button:hover { background: #1c252c; color: #d7dee6; }
-#workspaces button.active { background: #1a3344; color: #8fb4d4; }
+#workspaces button.active { background: #1a3344; color: #7dd3fc; }
 #workspaces button.urgent { background: #3a2323; color: #e0b0b0; }
 
 #clock, #network, #pulseaudio, #cpu, #memory, #battery, #tray, #window, #custom-power {
@@ -64,3 +64,11 @@ window#waybar {
   font-weight: 600;
 }
 #custom-power:hover { background: #23485c; }
+
+#custom-settings {
+  background: #1a3344;
+  color: #7dd3fc;
+  padding: 0 10px;
+  border-radius: 6px;
+}
+#custom-settings:hover { background: #23485c; }

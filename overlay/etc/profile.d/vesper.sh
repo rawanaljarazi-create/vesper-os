@@ -17,3 +17,7 @@ if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -t 1 ] && [ "${0#-}" != "0" ]; then
 			;;
 	esac
 fi
+
+# System theme (evening palette). Users can override in their own profile.
+export GTK_THEME="${GTK_THEME:-Vesper:dark}"
+export GTK_APPLICATION_PREFER_DARK_THEME=1

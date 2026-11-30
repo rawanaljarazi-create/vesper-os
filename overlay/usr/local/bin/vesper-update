@@ -4,7 +4,7 @@
 # without repartitioning, formatting, or touching user data.
 set -eu
 
-SCRIPT_VERSION="1.0.4"
+SCRIPT_VERSION="2.0.0"
 REPO="${VESPER_UPDATE_REPO:-rawanaljarazi-create/vesper-os}"
 API_URL="https://api.github.com/repos/${REPO}/releases/latest"
 UA="vesper-update/${SCRIPT_VERSION}"
@@ -466,6 +466,29 @@ merge_runlevels() {
 	done
 }
 
+
+is_live_system() {
+	[ -e /run/vesper-live ] || [ -d /media/vesper-iso/live ] || [ -d /.live ]
+}
+
+# 2.x hook: enable new services and drop leaked live autologin on disk
+# installs. A 1.0.4 updater will not run this; the 2.0 image is shaped so
+# a blind rsync + merge_runlevels is enough (no initial_session in the
+# image greetd config; vesper-live-setup is a new boot runlevel link).
+migrate_to_current() {
+	if command -v rc-update >/dev/null 2>&1; then
+		[ -x /etc/init.d/greetd ] && rc-update add greetd default 2>/dev/null || true
+		[ -x /etc/init.d/vesper-live-setup ] && rc-update add vesper-live-setup boot 2>/dev/null || true
+	fi
+	if ! is_live_system && [ -f /etc/greetd/config.toml ] \
+		&& grep -q '^\[initial_session\]' /etc/greetd/config.toml 2>/dev/null; then
+		if [ -f /usr/share/vesper/greetd.toml ]; then
+			log "restoring installed greetd config (removing live autologin)"
+			cp /usr/share/vesper/greetd.toml /etc/greetd/config.toml
+		fi
+	fi
+}
+
 apply_update() {
 	_src=$1
 	_newver=$2
@@ -577,6 +600,9 @@ apply_update() {
 	log "updating GRUB menu (keeping root UUID)"
 	_uuid=$(root_uuid)
 	update_grub_cfg "$_newver" "$_uuid"
+
+	log "applying release migrations"
+	migrate_to_current
 
 	log "repairing /etc/shadow permissions"
 	repair_shadow_perms /

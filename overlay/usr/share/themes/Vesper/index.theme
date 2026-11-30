@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=X-GNOME-Metatheme
+Name=Vesper
+Comment=VesperOS evening theme (dark slate, cool gray, ice blue)
+Encoding=UTF-8
+
+[X-GNOME-Metatheme]
+GtkTheme=Vesper
+IconTheme=Adwaita
+CursorTheme=Adwaita
+ButtonLayout=close,minimize,maximize:

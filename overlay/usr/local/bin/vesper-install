@@ -3,7 +3,7 @@
 # Copies the live rootfs (not vanilla Alpine) and installs GRUB.
 set -eu
 
-VERSION="1.0.4"
+VERSION="2.0.0"
 YES=0
 DRY=0
 DISK=""
@@ -369,6 +369,13 @@ if [ -f "$MOUNTPOINT/etc/os-release" ]; then
 fi
 if [ -f "$MOUNTPOINT/etc/motd" ]; then
 	sed -i 's/live system/system/' "$MOUNTPOINT/etc/motd" 2>/dev/null || true
+fi
+
+# The live ISO may have swapped in greetd-live.toml (autologin). Installed
+# disks must boot to the greeter, not an initial_session.
+if [ -f "$MOUNTPOINT/usr/share/vesper/greetd.toml" ]; then
+	mkdir -p "$MOUNTPOINT/etc/greetd"
+	cp "$MOUNTPOINT/usr/share/vesper/greetd.toml" "$MOUNTPOINT/etc/greetd/config.toml"
 fi
 
 # User already exists in the copied rootfs (vesper). Recreate if a custom name was asked.

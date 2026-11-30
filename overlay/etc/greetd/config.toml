@@ -1,10 +1,7 @@
+# Installed VesperOS: graphical greeter (no autologin)
 [terminal]
 vt = 1
 
 [default_session]
-command = "agreety --cmd /usr/local/bin/vesper-session"
+command = "/usr/local/bin/vesper-greeter"
 user = "greetd"
-
-[initial_session]
-command = "/usr/local/bin/vesper-autostart"
-user = "vesper"

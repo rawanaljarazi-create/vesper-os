@@ -1,0 +1,431 @@
+#!/usr/bin/env python3
+"""VesperOS settings, updater, and app store — evening palette."""
+import os
+import shlex
+import subprocess
+import sys
+import threading
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GLib, Gdk, Pango
+
+CSS = """
+window, dialog { background-color: #0c1117; color: #d7dee6; }
+headerbar { background-color: #141a20; color: #d7dee6; border-bottom: 1px solid #2a333c; }
+button { background-image: none; background-color: #141a20; color: #d7dee6;
+  border: 1px solid #2a333c; border-radius: 6px; padding: 6px 12px; }
+button:hover { background-color: #1c252c; }
+button.accent { background-color: #1a3344; color: #7dd3fc; border-color: #7dd3fc; }
+entry, textview, textview > * { background-color: #141a20; color: #d7dee6;
+  border: 1px solid #2a333c; caret-color: #7dd3fc; }
+label.muted { color: #8a96a3; }
+label.accent { color: #7dd3fc; }
+list { background-color: #0c1117; }
+row:selected { background-color: #1a3344; color: #7dd3fc; }
+"""
+
+ACCENT = "#7dd3fc"
+
+
+def apply_css(widget=None):
+    provider = Gtk.CssProvider()
+    provider.load_from_data(CSS.encode("utf-8"))
+    screen = Gdk.Screen.get_default()
+    Gtk.StyleContext.add_provider_for_screen(
+        screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+    )
+
+
+def os_field(path, key, default=""):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith(key + "="):
+                    return line.split("=", 1)[1].strip().strip('"')
+    except OSError:
+        pass
+    return default
+
+
+def run_cmd(cmd, timeout=60):
+    try:
+        p = subprocess.run(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, timeout=timeout
+        )
+        return p.returncode, p.stdout
+    except subprocess.TimeoutExpired:
+        return 124, "timed out"
+    except OSError as e:
+        return 1, str(e)
+
+
+def admin_cmd(args):
+    """Prefix with doas/sudo when not root."""
+    if os.geteuid() == 0:
+        return args
+    if shutil_which("doas"):
+        return ["doas"] + args
+    if shutil_which("sudo"):
+        return ["sudo"] + args
+    return args
+
+
+def shutil_which(name):
+    from shutil import which
+    return which(name)
+
+
+def text_view(text="", mono=True):
+    buf = Gtk.TextBuffer()
+    buf.set_text(text)
+    tv = Gtk.TextView(buffer=buf, editable=False, wrap_mode=Gtk.WrapMode.WORD_CHAR)
+    if mono:
+        tv.override_font(Pango.FontDescription("JetBrains Mono 11"))
+    sc = Gtk.ScrolledWindow()
+    sc.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+    sc.add(tv)
+    return sc, buf
+
+
+def btn(label, callback, accent=False):
+    b = Gtk.Button(label=label)
+    if accent:
+        b.get_style_context().add_class("accent")
+    b.connect("clicked", callback)
+    return b
+
+
+# ---------- Settings ----------
+def window_settings():
+    win = Gtk.Window(title="VesperOS Settings")
+    win.set_default_size(560, 420)
+    win.connect("destroy", Gtk.main_quit)
+    nb = Gtk.Notebook()
+    win.add(nb)
+
+    # About
+    pretty = os_field("/etc/os-release", "PRETTY_NAME", "VesperOS")
+    ver = os_field("/etc/os-release", "VERSION_ID", "")
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=16)
+    t = Gtk.Label(label=pretty, xalign=0)
+    t.get_style_context().add_class("accent")
+    box.pack_start(t, False, False, 0)
+    kern = run_cmd(["uname", "-srm"])[1].strip()
+    host = run_cmd(["hostname"])[1].strip()
+    for line in (
+        f"Version  {ver}",
+        f"Kernel   {kern}",
+        f"Hostname {host}",
+        "Theme    Vesper evening (dark slate / ice blue)",
+    ):
+        lab = Gtk.Label(label=line, xalign=0)
+        lab.get_style_context().add_class("muted")
+        box.pack_start(lab, False, False, 0)
+    nb.append_page(box, Gtk.Label(label="About"))
+
+    # Appearance
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=16)
+    box.pack_start(Gtk.Label(label="System theme is Vesper (evening palette).", xalign=0), False, False, 0)
+    note = Gtk.Label(
+        label="Wallpaper: /usr/share/vesper/wallpaper.png\n"
+        "Your files in /home are not changed by a system update.",
+        xalign=0,
+    )
+    note.get_style_context().add_class("muted")
+    note.set_line_wrap(True)
+    box.pack_start(note, False, False, 0)
+    pal = Gtk.Label(label="#0c1117  #141a20  #d7dee6  #7dd3fc", xalign=0)
+    pal.get_style_context().add_class("accent")
+    box.pack_start(pal, False, False, 0)
+
+    def set_bg(_b):
+        wp = "/usr/share/vesper/wallpaper.png"
+        if shutil_which("swaybg") and os.path.isfile(wp):
+            subprocess.Popen(["swaybg", "-i", wp, "-m", "fill"])
+
+    box.pack_start(btn("Apply wallpaper", set_bg), False, False, 0)
+    nb.append_page(box, Gtk.Label(label="Appearance"))
+
+    # Network
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=16)
+    box.pack_start(Gtk.Label(label="Wi-Fi and wired connections (NetworkManager).", xalign=0), False, False, 0)
+
+    def nmtui(_b):
+        term = shutil_which("foot") or shutil_which("xterm") or "foot"
+        subprocess.Popen([term, "-e", "nmtui"])
+
+    box.pack_start(btn("Open network settings (nmtui)", nmtui, accent=True), False, False, 0)
+    nb.append_page(box, Gtk.Label(label="Network"))
+
+    # Updates shortcut
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=16)
+    box.pack_start(Gtk.Label(label="Check for a new VesperOS release and update in place.", xalign=0), False, False, 0)
+    def open_upd(_b):
+        subprocess.Popen([sys.executable, sys.argv[0], "update"])
+    box.pack_start(btn("Open system update", open_upd, accent=True), False, False, 0)
+    def lock(_b):
+        if shutil_which("swaylock"):
+            subprocess.Popen(["swaylock", "-f"])
+    box.pack_start(btn("Lock screen", lock), False, False, 0)
+    nb.append_page(box, Gtk.Label(label="System"))
+
+    win.show_all()
+    return win
+
+
+# ---------- Updater ----------
+def window_update():
+    win = Gtk.Window(title="VesperOS Update")
+    win.set_default_size(640, 480)
+    win.connect("destroy", Gtk.main_quit)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=12)
+    win.add(box)
+    status = Gtk.Label(label="Checking…", xalign=0)
+    status.get_style_context().add_class("accent")
+    box.pack_start(status, False, False, 0)
+    sc, buf = text_view("Querying the latest release…\n")
+    box.pack_start(sc, True, True, 0)
+    row = Gtk.Box(spacing=8)
+    box.pack_start(row, False, False, 0)
+
+    def append(text):
+        end = buf.get_end_iter()
+        buf.insert(end, text)
+
+    def set_status(t):
+        status.set_text(t)
+
+    def on_check_done(rc, out):
+        buf.set_text(out)
+        if rc == 0:
+            if "update available" in out:
+                set_status("An update is available.")
+            elif "up to date" in out:
+                set_status("This system is up to date.")
+            else:
+                set_status("Check finished.")
+        else:
+            set_status("Check failed.")
+        return False
+
+    def do_check():
+        rc, out = run_cmd(["vesper-update", "--check"], timeout=90)
+        GLib.idle_add(on_check_done, rc, out)
+
+    def run_update(_b):
+        set_status("Updating — do not power off.")
+        def work():
+            cmd = admin_cmd(["vesper-update", "--yes"])
+            try:
+                p = subprocess.Popen(
+                    cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+                )
+                for line in p.stdout:
+                    GLib.idle_add(append, line)
+                p.wait()
+                if p.returncode == 0:
+                    GLib.idle_add(set_status, "Update finished. Please reboot.")
+                else:
+                    GLib.idle_add(set_status, f"Update failed (exit {p.returncode}).")
+            except OSError as e:
+                GLib.idle_add(set_status, str(e))
+        threading.Thread(target=work, daemon=True).start()
+
+    def run_repair(_b):
+        def work():
+            rc, out = run_cmd(admin_cmd(["vesper-update", "--repair"]), timeout=30)
+            GLib.idle_add(append, out + "\n")
+            GLib.idle_add(set_status, "Repair finished." if rc == 0 else "Repair failed.")
+        threading.Thread(target=work, daemon=True).start()
+
+    def do_reboot(_b):
+        subprocess.Popen(admin_cmd(["reboot"]))
+
+    row.pack_start(btn("Update now", run_update, accent=True), False, False, 0)
+    row.pack_start(btn("Repair lock screen", run_repair), False, False, 0)
+    row.pack_start(btn("Reboot", do_reboot), False, False, 0)
+
+    threading.Thread(target=do_check, daemon=True).start()
+    win.show_all()
+    return win
+
+
+# ---------- Store ----------
+def window_store():
+    win = Gtk.Window(title="VesperOS App Store")
+    win.set_default_size(700, 520)
+    win.connect("destroy", Gtk.main_quit)
+    v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=12)
+    win.add(v)
+
+    search_row = Gtk.Box(spacing=8)
+    entry = Gtk.Entry()
+    entry.set_placeholder_text("Search Alpine packages and Flathub…")
+    search_row.pack_start(entry, True, True, 0)
+    v.pack_start(search_row, False, False, 0)
+
+    sc = Gtk.ScrolledWindow()
+    lst = Gtk.ListBox()
+    sc.add(lst)
+    v.pack_start(sc, True, True, 0)
+    has_flatpak = bool(shutil_which("flatpak"))
+    info = Gtk.Label(
+        label=(
+            "Search Alpine (apk) and Flathub (Flatpak), then install with doas."
+            if has_flatpak
+            else "Search the Alpine repositories and install with doas apk."
+        ),
+        xalign=0,
+    )
+    info.get_style_context().add_class("muted")
+    info.set_line_wrap(True)
+    v.pack_start(info, False, False, 0)
+    act = Gtk.Box(spacing=8)
+    v.pack_start(act, False, False, 0)
+
+    selected = {"kind": None, "name": None}
+
+    def clear_list():
+        for c in lst.get_children():
+            lst.remove(c)
+
+    def on_row(_lb, row):
+        if row is None:
+            return
+        selected["kind"] = getattr(row, "_kind", None)
+        selected["name"] = getattr(row, "_pkg", None)
+        name = selected["name"]
+        kind = selected["kind"]
+        if not name:
+            return
+
+        def work():
+            if kind == "flatpak":
+                rc, out = run_cmd(["flatpak", "info", name], timeout=30)
+                if rc != 0 or not out.strip():
+                    out = f"{name} (Flatpak / Flathub)"
+            else:
+                rc, out = run_cmd(["apk", "info", "-d", name], timeout=20)
+                if not out.strip():
+                    out = name
+            GLib.idle_add(info.set_text, out.strip())
+
+        threading.Thread(target=work, daemon=True).start()
+
+    lst.connect("row-selected", on_row)
+
+    def populate(items):
+        clear_list()
+        for kind, name, label in items[:240]:
+            if not name:
+                continue
+            row = Gtk.ListBoxRow()
+            row._pkg = name
+            row._kind = kind
+            row.add(Gtk.Label(label=label, xalign=0, margin=6))
+            lst.add(row)
+        lst.show_all()
+        info.set_text(f"{min(len(items), 240)} results")
+
+    def parse_flatpak_search(out):
+        items = []
+        for ln in out.splitlines():
+            ln = ln.strip()
+            if not ln or ln.lower().startswith("application") or ln.startswith("-"):
+                continue
+            parts = [p for p in ln.replace("	", "  ").split("  ") if p.strip()]
+            # Prefer a reversed token that looks like an app id (a.b.c)
+            appid = ""
+            name = ""
+            if parts and "." in parts[0] and parts[0].count(".") >= 1 and " " not in parts[0]:
+                appid = parts[0].strip()
+                name = parts[1].strip() if len(parts) > 1 else appid
+            else:
+                for tok in parts:
+                    tok = tok.strip()
+                    if tok.count(".") >= 2 and " " not in tok:
+                        appid = tok
+                        break
+                name = parts[0].strip() if parts else appid
+            if appid:
+                items.append(("flatpak", appid, f"{name}  ({appid})  [flatpak]"))
+        return items
+
+    def do_search(_b=None):
+        q = entry.get_text().strip()
+        if not q:
+            info.set_text("Enter a search term.")
+            return
+        info.set_text("Searching…")
+
+        def work():
+            items = []
+            rc, out = run_cmd(["apk", "search", "-q", q], timeout=60)
+            for ln in out.splitlines():
+                n = ln.strip()
+                if n:
+                    items.append(("apk", n, f"{n}  [apk]"))
+            if has_flatpak:
+                _rc, fout = run_cmd(
+                    ["flatpak", "search", "--columns=application,name,description", q],
+                    timeout=90,
+                )
+                items.extend(parse_flatpak_search(fout))
+            GLib.idle_add(populate, items)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def pkg_action(action):
+        name = selected.get("name")
+        kind = selected.get("kind")
+        if not name:
+            info.set_text("Select a package first.")
+            return
+        info.set_text(f"{action} {name}…")
+
+        def work():
+            if kind == "flatpak":
+                sub = "install" if action == "add" else "uninstall"
+                cmd = admin_cmd(
+                    ["flatpak", sub, "-y", "--noninteractive"]
+                    + (["flathub"] if action == "add" else [])
+                    + [name]
+                )
+            else:
+                cmd = admin_cmd(["apk", action, "--no-interactive", name])
+            rc, out = run_cmd(cmd, timeout=300)
+            GLib.idle_add(
+                info.set_text,
+                out.strip() or (f"{action} ok" if rc == 0 else f"{action} failed"),
+            )
+
+        threading.Thread(target=work, daemon=True).start()
+
+    entry.connect("activate", do_search)
+    search_row.pack_start(btn("Search", do_search, accent=True), False, False, 0)
+    act.pack_start(btn("Install", lambda b: pkg_action("add"), accent=True), False, False, 0)
+    act.pack_start(btn("Remove", lambda b: pkg_action("del")), False, False, 0)
+
+    win.show_all()
+    return win
+
+
+def main():
+    os.environ.setdefault("GTK_THEME", "Vesper:dark")
+    apply_css()
+    mode = sys.argv[1] if len(sys.argv) > 1 else "settings"
+    if mode in ("update", "updater", "upgrade"):
+        window_update()
+    elif mode in ("store", "apk", "apps"):
+        window_store()
+    else:
+        window_settings()
+    Gtk.main()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

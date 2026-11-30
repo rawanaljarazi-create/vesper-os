@@ -10,7 +10,7 @@ import time
 
 
 def main() -> int:
-    iso = sys.argv[1] if len(sys.argv) > 1 else "/workspace/vesper-os/releases/vesperos-1.0.4-x86_64.iso"
+    iso = sys.argv[1] if len(sys.argv) > 1 else "/workspace/vesper-os/releases/vesperos-2.0.0-x86_64.iso"
     timeout = float(os.environ.get("VESPER_QEMU_TIMEOUT", "240"))
     log_path = sys.argv[2] if len(sys.argv) > 2 else "/workspace/vesper-os/stage/qemu-boot.log"
 
@@ -67,6 +67,16 @@ def main() -> int:
         "test -f /home/vesper/.config/hypr/hyprland.conf && echo HYPR_CONF=ok\n"
         "test -f /usr/share/vesper/wallpaper.png && echo WALLPAPER=ok\n"
         "test -x /usr/local/bin/vesper-session && echo SESSION=ok\n"
+        "test -x /usr/local/bin/vesper-gui && echo GUI=ok\n"
+        "test -x /usr/local/bin/vesper-greeter && echo GREETER=ok\n"
+        "command -v python3; command -v gtkgreet; command -v cage\n"
+        "test -f /usr/share/themes/Vesper/gtk-3.0/gtk.css && echo THEME=ok\n"
+        "grep -q initial_session /usr/share/vesper/greetd.toml && echo GREETD_INSTALLED=bad || echo GREETD_INSTALLED=ok\n"
+        "test -x /etc/init.d/vesper-live-setup && echo LIVESETUP=ok\n"
+        "test -L /etc/runlevels/boot/vesper-live-setup && echo LIVESETUP_RL=ok\n"
+        "command -v flatpak && echo FLATPAK=ok\n"
+        "test -f /etc/flatpak/remotes.d/flathub.flatpakrepo && echo FLATHUB=ok\n"
+        "flatpak remotes 2>/dev/null || true\n"
         "ls -l /etc/shadow /etc/shadow- /usr/sbin/unix_chkpwd /usr/bin/doas /sbin/init; echo SHADOW_META:$(stat -c '%U:%G %a' /etc/shadow)\n"
         "printf 'vesper\\0' | /usr/sbin/unix_chkpwd vesper nonull >/dev/null 2>/dev/null; echo UNIX_CHKPWD_RC:$?\n"
         "uname -srm\n"
@@ -191,15 +201,36 @@ def main() -> int:
     ok = True
     reasons = []
     block = data.split("VESPEROS_VERIFY_BEGIN", 1)[-1] if "VESPEROS_VERIFY_BEGIN" in data else data
-    if "PRETTY_NAME=" not in data or "VesperOS 1.0.4" not in data:
+    if "PRETTY_NAME=" not in data or "VesperOS 2.0.0" not in data:
         ok = False
-        reasons.append("os-release did not report VesperOS 1.0.4")
+        reasons.append("os-release did not report VesperOS 2.0.0")
     if "HYPR_CONF=ok" not in data:
         ok = False
         reasons.append("Hyprland config not confirmed")
     if "SESSION=ok" not in data:
         ok = False
         reasons.append("vesper-session missing")
+    if "GUI=ok" not in data:
+        ok = False
+        reasons.append("vesper-gui missing")
+    if "GREETER=ok" not in data:
+        ok = False
+        reasons.append("vesper-greeter missing")
+    if "THEME=ok" not in data:
+        ok = False
+        reasons.append("Vesper GTK theme missing")
+    if "GREETD_INSTALLED=ok" not in data:
+        ok = False
+        reasons.append("installed greetd.toml unexpectedly has initial_session")
+    if "LIVESETUP=ok" not in data or "LIVESETUP_RL=ok" not in data:
+        ok = False
+        reasons.append("vesper-live-setup not enabled at boot")
+    if "FLATPAK=ok" not in data:
+        ok = False
+        reasons.append("flatpak missing")
+    if "FLATHUB=ok" not in data:
+        ok = False
+        reasons.append("Flathub remote file missing")
     if "/usr/bin/Hyprland" not in block and "Hyprland" not in block:
         ok = False
         reasons.append("Hyprland binary not found")

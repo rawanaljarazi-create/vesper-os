@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=System Update
+Comment=Check for and install VesperOS updates
+Exec=vesper-gui update
+Icon=system-software-update
+Terminal=false
+Type=Application
+Categories=Settings;System;
+StartupNotify=true

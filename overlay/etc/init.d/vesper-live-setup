@@ -1,0 +1,28 @@
+#!/sbin/openrc-run
+# Apply live-ISO greetd autologin before greetd starts. No-op on installed disks.
+
+description="VesperOS live greetd setup"
+name="vesper-live-setup"
+
+depend() {
+	need localmount
+	before greetd
+}
+
+is_live() {
+	[ -e /run/vesper-live ] || [ -d /media/vesper-iso/live ] || [ -d /.live ]
+}
+
+start() {
+	if is_live && [ -f /usr/share/vesper/greetd-live.toml ]; then
+		ebegin "Applying live-ISO greetd autologin"
+		cp /usr/share/vesper/greetd-live.toml /etc/greetd/config.toml
+		eend $?
+		return 0
+	fi
+	return 0
+}
+
+stop() {
+	return 0
+}

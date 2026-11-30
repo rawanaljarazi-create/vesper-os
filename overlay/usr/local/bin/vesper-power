@@ -5,7 +5,7 @@ choice=$(printf 'Lock\nLogout\nReboot\nShutdown\nCancel' | fuzzel --dmenu --prom
 case "$choice" in
 	Lock|lock)
 		if command -v swaylock >/dev/null 2>&1; then
-			swaylock -f -c 0e1216
+			swaylock -f
 		fi
 		;;
 	Logout|logout)

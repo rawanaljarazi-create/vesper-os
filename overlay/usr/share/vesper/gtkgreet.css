@@ -1,0 +1,25 @@
+window {
+  background-color: #0c1117;
+  color: #d7dee6;
+  font-family: "JetBrains Mono", sans-serif;
+  font-size: 14px;
+}
+entry {
+  background-color: #141a20;
+  color: #d7dee6;
+  border: 1px solid #2a333c;
+  border-radius: 6px;
+  padding: 8px 12px;
+  caret-color: #7dd3fc;
+}
+entry:focus { border-color: #7dd3fc; }
+button {
+  background-color: #141a20;
+  color: #d7dee6;
+  border: 1px solid #7dd3fc;
+  border-radius: 6px;
+  padding: 8px 16px;
+}
+button:hover { background-color: #1a3344; color: #7dd3fc; }
+combobox, combobox * { color: #d7dee6; }
+label { color: #d7dee6; }

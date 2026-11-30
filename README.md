@@ -9,7 +9,8 @@ A custom **Alpine Linux** live (and installable) system with a clean, minimal
 
 - Base: Alpine Linux 3.24 (`linux-lts` 6.18)
 - Desktop: Hyprland, Waybar, foot, fuzzel
-- Apps: Firefox, Thunar, PipeWire, NetworkManager (`nmtui` / `nmcli`), BlueZ
+- Apps: Firefox, Thunar, PipeWire, NetworkManager (`nmtui` / `nmcli`), BlueZ,
+  Settings, System Update, and an App Store (Alpine apk + Flatpak/Flathub)
 - Look: dark slate / cool gray / ice blue (no anime wallpapers or Hyprland splash)
 - Default user: `vesper` / `vesper` (root is also `vesper`)
 - Hostname: `vesper` — timezone defaults to **Asia/Amman** (configurable during install)
@@ -38,9 +39,11 @@ A custom **Alpine Linux** live (and installable) system with a clean, minimal
 
 ## Flash the ISO to a USB stick
 
-Download the latest hybrid BIOS + UEFI x86_64 ISO (~694 MiB) and its SHA256
+Download the latest hybrid BIOS + UEFI x86_64 ISO (~709 MiB) and its SHA256
 checksum from the
 [latest release](https://github.com/rawanaljarazi-create/vesper-os/releases/latest).
+The ISO boots on firmware with Secure Boot disabled; it does not ship a
+signed shim, so firmware Secure Boot must be turned off (or use legacy BIOS).
 Verify the checksum first:
 
 ```bash
@@ -93,11 +96,15 @@ Rebuild the ISO from this tree with `./scripts/make-iso.sh` (requires `xorriso`,
 
 Change both after you install to disk (`passwd` and `doas passwd`).
 
-On a machine with a GPU, greetd autologins `vesper` into Hyprland. On a
-headless/serial console (or a VM without a DRM device), you get a text login
-instead — start the desktop with `vesper-ctl desktop start` or
-`vesper-ctl desktop safe` (software rendering). The GRUB entry **safe graphics**
-forces that path (`vesper.safe=1`).
+On the live ISO, greetd autologins `vesper` into Hyprland when a GPU is
+present. On an installed system you get a graphical login screen (same
+evening theme). On a headless/serial console (or a VM without a DRM device),
+you get a text login instead — start the desktop with
+`vesper-ctl desktop start` or `vesper-ctl desktop safe` (software rendering).
+The GRUB entry **safe graphics** forces that path (`vesper.safe=1`).
+
+Settings, System Update, and App Store are in the app launcher. New installs
+also get a **settings** button on the waybar. Super+comma opens Settings.
 
 ### Keybindings
 
@@ -107,6 +114,7 @@ forces that path (`vesper.safe=1`).
 | Super+Space / Super+D | Launcher (fuzzel) |
 | Super+E | Files (Thunar) |
 | Super+W | Firefox |
+| Super+comma | Settings |
 | Super+L | Lock (swaylock) |
 | Super+Escape | Power menu |
 | Super+Q | Close window |
@@ -121,6 +129,7 @@ forces that path (`vesper.safe=1`).
 - **Wi-Fi** — opens `nmtui` in a terminal
 - **Volume** — click to mute, scroll to change (pamixer)
 - **Battery** — capacity / charging
+- **settings** — VesperOS settings (new installs; existing user configs are left alone)
 - **power** — lock / logout / reboot / shutdown (fuzzel)
 
 `vesper-ctl wifi` also opens `nmtui`. `vesper-ctl wifi list` uses `nmcli`.
@@ -150,15 +159,17 @@ Preview without writing: `doas vesper-install --dry-run` or
 ## Updating
 
 On an installed VesperOS system, update in place without erasing the disk.
-User files, accounts, network settings, and the disk layout are preserved.
+User files, accounts, network settings, and the disk layout are preserved
+(including BIOS installs — an update does not convert to UEFI).
 
 ```bash
 vesper-update --check
 doas vesper-update
 ```
 
-Reboot after a successful update. To fix lock-screen password checks without
-a full update (shadow file permissions only): `doas vesper-update --repair`.
+Or open **System Update** from the launcher (`vesper-gui update`). Reboot
+after a successful update. To fix lock-screen password checks without a
+full update (shadow file permissions only): `doas vesper-update --repair`.
 
 ## Layout
 

@@ -1,5 +1,5 @@
 #!/bin/sh
-# vesper-ctl — system utility for VesperOS 1.0.4
+# vesper-ctl — system utility for VesperOS 2.0.0
 set -eu
 
 usage() {
@@ -14,6 +14,9 @@ vesper-ctl — VesperOS control
   vesper-ctl desktop safe      start Hyprland with software rendering
   vesper-ctl install           install VesperOS to a disk (vesper-install)
   vesper-ctl install --dry-run print the installer plan only
+  vesper-ctl settings          open Settings
+  vesper-ctl update            open the graphical updater
+  vesper-ctl store             open the app store
 USAGE
 }
 
@@ -35,7 +38,7 @@ cmd_info() {
 		. /etc/os-release
 		echo "$PRETTY_NAME"
 	else
-		echo "VesperOS 1.0.4 (Alpine-based)"
+		echo "VesperOS 2.0.0 (Alpine-based)"
 	fi
 	echo "Hostname : $(hostname 2>/dev/null || echo vesper)"
 	echo "Kernel   : $(uname -srm)"
@@ -135,6 +138,13 @@ case "$cmd" in
 			exec /usr/local/bin/vesper-install "$@"
 		fi
 		echo "vesper-install not found" >&2
+		exit 1
+		;;
+	settings|update|store)
+		if [ -x /usr/local/bin/vesper-gui ]; then
+			exec /usr/local/bin/vesper-gui "$cmd"
+		fi
+		echo "vesper-gui not found" >&2
 		exit 1
 		;;
 	help|-h|--help) usage ;;

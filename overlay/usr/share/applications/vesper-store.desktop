@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=App Store
+Comment=Install Alpine packages and Flatpaks from Flathub
+Exec=vesper-gui store
+Icon=system-software-install
+Terminal=false
+Type=Application
+Categories=Settings;PackageManager;System;
+StartupNotify=true
