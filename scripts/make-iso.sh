@@ -1,5 +1,5 @@
 #!/bin/sh
-# make-iso.sh — build VesperOS 1.0.3, a bootable Alpine + Hyprland live ISO
+# make-iso.sh — build VesperOS 1.0.4, a bootable Alpine + Hyprland live ISO
 # Usage:
 #   ./scripts/make-iso.sh            # build + QEMU serial smoke test
 #   ./scripts/make-iso.sh build      # build only
@@ -15,7 +15,7 @@ ISOTREE="$STAGE/iso-tree"
 INITRAMFS_DIR="$STAGE/initramfs"
 RELEASES="$REPO/releases"
 OVERLAY="$REPO/overlay"
-ISO="$RELEASES/vesperos-1.0.3-x86_64.iso"
+ISO="$RELEASES/vesperos-1.0.4-x86_64.iso"
 ALPINE_VERSION="${ALPINE_VERSION:-3.24.4}"
 ALPINE_BRANCH="${ALPINE_BRANCH:-v3.24}"
 MINIROOTFS="alpine-minirootfs-${ALPINE_VERSION}-x86_64.tar.gz"
@@ -231,6 +231,30 @@ ENDRESTORE
 	if [ -f "$ROOTFS/etc/doas.conf" ]; then
 		$SUDO chown root:root "$ROOTFS/etc/doas.conf"
 		$SUDO chmod 0600 "$ROOTFS/etc/doas.conf"
+	fi
+	restore_shadow_perms
+}
+
+restore_shadow_perms() {
+	# chown -R root:root leaves /etc/shadow as root:root. pam_unix's
+	# unix_chkpwd is setgid shadow and must be able to read it, or
+	# swaylock (and other PAM checks) reject every password.
+	log "restoring /etc/shadow ownership (root:shadow 0640)"
+	_gid=$($SUDO awk -F: '$1=="shadow"{ print $3; exit }' "$ROOTFS/etc/group")
+	_gid=${_gid:-42}
+	_fixed=0
+	for _f in shadow shadow- gshadow gshadow-; do
+		if [ -e "$ROOTFS/etc/$_f" ]; then
+			$SUDO chown "root:$_gid" "$ROOTFS/etc/$_f"
+			$SUDO chmod 0640 "$ROOTFS/etc/$_f"
+			_fixed=$((_fixed + 1))
+			log "  /etc/$_f -> root:$_gid 0640"
+		fi
+	done
+	# Any other /etc files that still belong (or should belong) to shadow.
+	# After chown -R they are root:root, so also catch leftover names.
+	if [ "$_fixed" -eq 0 ]; then
+		log "warning: no /etc/shadow (or gshadow) found to repair"
 	fi
 }
 
@@ -450,7 +474,7 @@ pack_iso() {
 	$SUDO chmod 644 "$ISOTREE/boot/vmlinuz-lts" "$ISOTREE/boot/initramfs-vesper"
 	$SUDO chown "$USER:$USER" "$ISOTREE/boot/vmlinuz-lts" "$ISOTREE/boot/initramfs-vesper" 2>/dev/null || true
 
-	echo "VesperOS 1.0.3 (Alpine $ALPINE_VERSION)" > "$ISOTREE/vesperos.version"
+	echo "VesperOS 1.0.4 (Alpine $ALPINE_VERSION)" > "$ISOTREE/vesperos.version"
 	cp "$OVERLAY/etc/os-release" "$ISOTREE/vesperos-release"
 
 	# Exclude runtime mountpoints and junk from the squashfs

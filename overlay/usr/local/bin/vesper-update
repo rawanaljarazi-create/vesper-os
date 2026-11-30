@@ -4,7 +4,7 @@
 # without repartitioning, formatting, or touching user data.
 set -eu
 
-SCRIPT_VERSION="1.0.3"
+SCRIPT_VERSION="1.0.4"
 REPO="${VESPER_UPDATE_REPO:-rawanaljarazi-create/vesper-os}"
 API_URL="https://api.github.com/repos/${REPO}/releases/latest"
 UA="vesper-update/${SCRIPT_VERSION}"
@@ -13,6 +13,7 @@ WORKDIR="/var/tmp/vesper-update"
 CHECK=0
 FORCE=0
 YES=0
+REPAIR=0
 CONTINUE=0
 
 ISO_MNT=""
@@ -27,6 +28,7 @@ vesper-update $SCRIPT_VERSION — update VesperOS without erasing the disk
   vesper-update --check      Show installed vs latest; make no changes
   vesper-update --force      Reinstall even if the version matches
   vesper-update --yes        Skip the confirmation prompt
+  vesper-update --repair     Fix /etc/shadow permissions only (no download)
   vesper-update --help       This help
 
 User data is preserved: /home, /root, /var, accounts, fstab, hostname,
@@ -34,6 +36,8 @@ network (NetworkManager, iwd, wpa_supplicant, /etc/network), SSH host
 keys, doas.conf, and timezone. Reboot after a successful update.
 
 Run an actual update as root:  doas vesper-update
+To fix lock-screen password checks without a full update:
+  doas vesper-update --repair
 
 Default source: https://github.com/rawanaljarazi-create/vesper-os/releases/latest
 Override the repo (for testing a fork or a prerelease repo):
@@ -45,6 +49,28 @@ USAGE
 die() { printf 'vesper-update: %s\n' "$*" >&2; exit 1; }
 log() { printf '==> %s\n' "$*"; }
 need_cmd() { command -v "$1" >/dev/null 2>&1 || die "missing command: $1"; }
+
+# Fix ownership/mode only — never rewrite shadow contents (user passwords).
+# pam_unix's unix_chkpwd is setgid shadow and must be able to read these files.
+repair_shadow_perms() {
+	_root=${1:-}
+	_etc=${_root%/}/etc
+	[ -d "$_etc" ] || die "no $_etc directory"
+	_gid=$(awk -F: '$1=="shadow"{ print $3; exit }' "$_etc/group")
+	_gid=${_gid:-42}
+	_fixed=0
+	for _f in shadow shadow- gshadow gshadow-; do
+		if [ -e "$_etc/$_f" ]; then
+			chown "root:$_gid" "$_etc/$_f"
+			chmod 0640 "$_etc/$_f"
+			log "  $_etc/$_f -> root:$_gid 0640 (contents unchanged)"
+			_fixed=$((_fixed + 1))
+		fi
+	done
+	if [ "$_fixed" -eq 0 ]; then
+		die "no $_etc/shadow (or gshadow) found to repair"
+	fi
+}
 
 need_root() {
 	if [ "$(id -u)" -ne 0 ]; then
@@ -552,6 +578,9 @@ apply_update() {
 	_uuid=$(root_uuid)
 	update_grub_cfg "$_newver" "$_uuid"
 
+	log "repairing /etc/shadow permissions"
+	repair_shadow_perms /
+
 	sync
 }
 
@@ -562,6 +591,7 @@ while [ $# -gt 0 ]; do
 		--check) CHECK=1 ;;
 		--force) FORCE=1 ;;
 		--yes|-y) YES=1 ;;
+		--repair) REPAIR=1 ;;
 		--continue-from)
 			# Internal: re-exec after download, from a copy outside /usr.
 			[ $# -ge 2 ] || die "--continue-from needs a directory"
@@ -620,6 +650,13 @@ if [ "$CHECK" -eq 1 ]; then
 		exit 0
 	fi
 	printf 'Status    : installed version is newer than the latest release\n'
+	exit 0
+fi
+
+if [ "$REPAIR" -eq 1 ]; then
+	need_root "$0" --repair
+	log "repairing /etc/shadow permissions (contents unchanged)"
+	repair_shadow_perms /
 	exit 0
 fi
 

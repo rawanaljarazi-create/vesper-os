@@ -3,7 +3,7 @@
 # Copies the live rootfs (not vanilla Alpine) and installs GRUB.
 set -eu
 
-VERSION="1.0.3"
+VERSION="1.0.4"
 YES=0
 DRY=0
 DISK=""
@@ -465,6 +465,18 @@ if [ "\$USERNAME" != "vesper" ]; then
 fi
 hostname "\$HOSTNAME_NEW" 2>/dev/null || true
 CHROOT
+
+# chpasswd/adduser can rewrite shadow as root:root; unix_chkpwd (setgid
+# shadow) must be able to read it or the lock screen rejects all passwords.
+log "setting /etc/shadow ownership (root:shadow 0640)"
+_gid=$(awk -F: '$1=="shadow"{ print $3; exit }' "$MOUNTPOINT/etc/group")
+_gid=${_gid:-42}
+for _f in shadow shadow- gshadow gshadow-; do
+	if [ -e "$MOUNTPOINT/etc/$_f" ]; then
+		chown "root:$_gid" "$MOUNTPOINT/etc/$_f"
+		chmod 0640 "$MOUNTPOINT/etc/$_f"
+	fi
+done
 
 # unmount binds
 for m in "$MOUNTPOINT/dev/pts" "$MOUNTPOINT/dev" "$MOUNTPOINT/proc" "$MOUNTPOINT/sys" "$MOUNTPOINT/boot/efi" "$MOUNTPOINT"; do

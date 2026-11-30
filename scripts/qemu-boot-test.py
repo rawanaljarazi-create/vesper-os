@@ -10,7 +10,7 @@ import time
 
 
 def main() -> int:
-    iso = sys.argv[1] if len(sys.argv) > 1 else "/workspace/vesper-os/releases/vesperos-1.0.3-x86_64.iso"
+    iso = sys.argv[1] if len(sys.argv) > 1 else "/workspace/vesper-os/releases/vesperos-1.0.4-x86_64.iso"
     timeout = float(os.environ.get("VESPER_QEMU_TIMEOUT", "240"))
     log_path = sys.argv[2] if len(sys.argv) > 2 else "/workspace/vesper-os/stage/qemu-boot.log"
 
@@ -67,6 +67,8 @@ def main() -> int:
         "test -f /home/vesper/.config/hypr/hyprland.conf && echo HYPR_CONF=ok\n"
         "test -f /usr/share/vesper/wallpaper.png && echo WALLPAPER=ok\n"
         "test -x /usr/local/bin/vesper-session && echo SESSION=ok\n"
+        "ls -l /etc/shadow /etc/shadow- /usr/sbin/unix_chkpwd /usr/bin/doas /sbin/init; echo SHADOW_META:$(stat -c '%U:%G %a' /etc/shadow)\n"
+        "printf 'vesper\\0' | /usr/sbin/unix_chkpwd vesper nonull >/dev/null 2>/dev/null; echo UNIX_CHKPWD_RC:$?\n"
         "uname -srm\n"
         "echo " + end_marker + "\n"
         "poweroff -f 2>/dev/null || busybox poweroff -f || halt -f\n"
@@ -189,9 +191,9 @@ def main() -> int:
     ok = True
     reasons = []
     block = data.split("VESPEROS_VERIFY_BEGIN", 1)[-1] if "VESPEROS_VERIFY_BEGIN" in data else data
-    if "PRETTY_NAME=" not in data or "VesperOS 1.0.3" not in data:
+    if "PRETTY_NAME=" not in data or "VesperOS 1.0.4" not in data:
         ok = False
-        reasons.append("os-release did not report VesperOS 1.0.3")
+        reasons.append("os-release did not report VesperOS 1.0.4")
     if "HYPR_CONF=ok" not in data:
         ok = False
         reasons.append("Hyprland config not confirmed")
@@ -218,6 +220,12 @@ def main() -> int:
     if "pipewire" not in block:
         ok = False
         reasons.append("pipewire not found")
+    if "SHADOW_META:root:shadow 640" not in data:
+        ok = False
+        reasons.append("/etc/shadow was not root:shadow 0640")
+    if "UNIX_CHKPWD_RC:0" not in data:
+        ok = False
+        reasons.append("unix_chkpwd rejected the vesper password (PAM/shadow check failed)")
     if "VESPEROS_VERIFY_END" not in data:
         ok = False
         reasons.append("did not reach end marker")

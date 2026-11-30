@@ -1,8 +1,8 @@
 #!/bin/sh
 if [ -e /run/vesper-live ] || [ -d /media/vesper-iso/live ]; then
-	msg="VesperOS 1.0.3 live is ready.  login: vesper / vesper"
+	msg="VesperOS 1.0.4 live is ready.  login: vesper / vesper"
 else
-	msg="VesperOS 1.0.3 is ready.  login: vesper / vesper"
+	msg="VesperOS 1.0.4 is ready.  login: vesper / vesper"
 fi
 for dev in /dev/ttyS0 /dev/console /dev/tty1; do
 	[ -w "$dev" ] || continue

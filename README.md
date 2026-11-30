@@ -157,7 +157,8 @@ vesper-update --check
 doas vesper-update
 ```
 
-Reboot after a successful update.
+Reboot after a successful update. To fix lock-screen password checks without
+a full update (shadow file permissions only): `doas vesper-update --repair`.
 
 ## Layout
 
