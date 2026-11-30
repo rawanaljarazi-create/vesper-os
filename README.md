@@ -125,3 +125,14 @@ scripts/     make-iso.sh, wallpaper generator, live initramfs, QEMU test
 releases/    finished ISO + SHA256
 stage/       temporary rootfs / squashfs (safe to delete after a build)
 ```
+
+## Screenshots
+
+### Desktop (Hyprland + Waybar)
+![VesperOS 1.0.1 Desktop](releases/screenshots/vesperos-1.0.1-desktop.png)
+
+### App Launcher (fuzzel)
+![VesperOS 1.0.1 Fuzzel](releases/screenshots/vesperos-1.0.1-fuzzel.png)
+
+### Boot Menu (GRUB 2.12)
+![VesperOS GRUB Boot Menu](releases/screenshots/vesperos-grub.png)
