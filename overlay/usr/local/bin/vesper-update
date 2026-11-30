@@ -1,0 +1,786 @@
+#!/bin/sh
+# vesper-update — in-place update of an installed VesperOS system
+# Downloads the latest release ISO from GitHub and refreshes system files
+# without repartitioning, formatting, or touching user data.
+set -eu
+
+SCRIPT_VERSION="1.0.3"
+REPO="${VESPER_UPDATE_REPO:-rawanaljarazi-create/vesper-os}"
+API_URL="https://api.github.com/repos/${REPO}/releases/latest"
+UA="vesper-update/${SCRIPT_VERSION}"
+WORKDIR="/var/tmp/vesper-update"
+
+CHECK=0
+FORCE=0
+YES=0
+CONTINUE=0
+
+ISO_MNT=""
+ROOT_MNT=""
+CLEANED=0
+
+usage() {
+	cat <<USAGE
+vesper-update $SCRIPT_VERSION — update VesperOS without erasing the disk
+
+  vesper-update              Download the latest release and update in place
+  vesper-update --check      Show installed vs latest; make no changes
+  vesper-update --force      Reinstall even if the version matches
+  vesper-update --yes        Skip the confirmation prompt
+  vesper-update --help       This help
+
+User data is preserved: /home, /root, /var, accounts, fstab, hostname,
+network (NetworkManager, iwd, wpa_supplicant, /etc/network), SSH host
+keys, doas.conf, and timezone. Reboot after a successful update.
+
+Run an actual update as root:  doas vesper-update
+
+Default source: https://github.com/rawanaljarazi-create/vesper-os/releases/latest
+Override the repo (for testing a fork or a prerelease repo):
+  VESPER_UPDATE_REPO=owner/repo vesper-update --check
+  doas env VESPER_UPDATE_REPO=owner/repo vesper-update
+USAGE
+}
+
+die() { printf 'vesper-update: %s\n' "$*" >&2; exit 1; }
+log() { printf '==> %s\n' "$*"; }
+need_cmd() { command -v "$1" >/dev/null 2>&1 || die "missing command: $1"; }
+
+need_root() {
+	if [ "$(id -u)" -ne 0 ]; then
+		if command -v doas >/dev/null 2>&1; then
+			exec doas "$0" "$@"
+		elif command -v sudo >/dev/null 2>&1; then
+			exec sudo "$0" "$@"
+		fi
+		die "run as root (try: doas vesper-update)"
+	fi
+}
+
+http_get() {
+	# http_get URL DEST [quiet]
+	_url=$1
+	_dest=$2
+	_quiet=${3:-}
+	if command -v wget >/dev/null 2>&1; then
+		if [ -n "$_quiet" ]; then
+			wget -q -U "$UA" -T 60 -O "$_dest" "$_url"
+		else
+			wget -U "$UA" -T 60 -O "$_dest" "$_url"
+		fi
+	elif command -v curl >/dev/null 2>&1; then
+		if [ -n "$_quiet" ]; then
+			curl -fsSL --retry 3 -A "$UA" --connect-timeout 30 -o "$_dest" "$_url"
+		else
+			curl -fL --retry 3 -A "$UA" --connect-timeout 30 -o "$_dest" "$_url"
+		fi
+	else
+		die "need wget (or curl) to download releases"
+	fi
+}
+
+norm_ver() {
+	printf '%s\n' "$1" | sed 's/^[vV]//'
+}
+
+# Return 0 if $1 is older than $2 (dotted numeric versions, leading v ignored).
+ver_lt() {
+	_a=$(norm_ver "$1")
+	_b=$(norm_ver "$2")
+	[ "$_a" = "$_b" ] && return 1
+	# Compare up to 4 numeric fields; non-numeric tails sort as 0.
+	IFS=.
+	set -- $_a
+	_a1=${1:-0} _a2=${2:-0} _a3=${3:-0} _a4=${4:-0}
+	set -- $_b
+	_b1=${1:-0} _b2=${2:-0} _b3=${3:-0} _b4=${4:-0}
+	unset IFS
+	_a1=$(printf '%s' "$_a1" | tr -cd '0-9'); _a1=${_a1:-0}
+	_a2=$(printf '%s' "$_a2" | tr -cd '0-9'); _a2=${_a2:-0}
+	_a3=$(printf '%s' "$_a3" | tr -cd '0-9'); _a3=${_a3:-0}
+	_a4=$(printf '%s' "$_a4" | tr -cd '0-9'); _a4=${_a4:-0}
+	_b1=$(printf '%s' "$_b1" | tr -cd '0-9'); _b1=${_b1:-0}
+	_b2=$(printf '%s' "$_b2" | tr -cd '0-9'); _b2=${_b2:-0}
+	_b3=$(printf '%s' "$_b3" | tr -cd '0-9'); _b3=${_b3:-0}
+	_b4=$(printf '%s' "$_b4" | tr -cd '0-9'); _b4=${_b4:-0}
+	if [ "$_a1" -lt "$_b1" ]; then return 0; fi
+	if [ "$_a1" -gt "$_b1" ]; then return 1; fi
+	if [ "$_a2" -lt "$_b2" ]; then return 0; fi
+	if [ "$_a2" -gt "$_b2" ]; then return 1; fi
+	if [ "$_a3" -lt "$_b3" ]; then return 0; fi
+	if [ "$_a3" -gt "$_b3" ]; then return 1; fi
+	if [ "$_a4" -lt "$_b4" ]; then return 0; fi
+	return 1
+}
+
+# Read a key=value file (os-release style) without sourcing it.
+os_field() {
+	# os_field FILE KEY — strip surrounding double quotes
+	awk -v key="$2" '
+		BEGIN { pat = key "=" }
+		index($0, pat) == 1 {
+			val = substr($0, length(pat) + 1)
+			if (substr(val, 1, 1) == "\"") val = substr(val, 2, length(val) - 2)
+			print val
+			exit
+		}
+	' "$1"
+}
+
+is_vesper_release_file() {
+	# True if FILE identifies as VesperOS.
+	_id=$(os_field "$1" ID)
+	_name=$(os_field "$1" NAME)
+	[ "$_id" = "vesperos" ] || [ "$_name" = "VesperOS" ]
+}
+
+installed_version() {
+	INSTALLED=""
+	INSTALLED_PRETTY=""
+	for _rel in /etc/os-release /usr/share/vesper/os-release /etc/vesper-release; do
+		[ -f "$_rel" ] || continue
+		if [ "$_rel" = "/etc/vesper-release" ] || is_vesper_release_file "$_rel"; then
+			INSTALLED=$(os_field "$_rel" VERSION_ID)
+			[ -n "$INSTALLED" ] || INSTALLED=$(os_field "$_rel" VERSION)
+			INSTALLED_PRETTY=$(os_field "$_rel" PRETTY_NAME)
+			[ -n "$INSTALLED" ] && break
+		fi
+	done
+}
+
+# True if this looks like a live ISO session, not an installed disk system.
+is_live_session() {
+	if [ -e /run/vesper-live ] || [ -d /media/vesper-iso/live ] || [ -d /.live ]; then
+		return 0
+	fi
+	_fstype=""
+	if [ -r /proc/mounts ]; then
+		_fstype=$(awk '$2=="/" { typ=$3 } END { print typ }' /proc/mounts)
+	fi
+	case "$_fstype" in
+		overlay|overlayfs|squashfs|tmpfs) return 0 ;;
+	esac
+	return 1
+}
+
+json_unquote_field() {
+	# Print the first "KEY":"VALUE" (string) from file $1 for key $2.
+	_file=$1
+	_key=$2
+	awk -v key="$_key" '
+		BEGIN { pat = "\"" key "\":\"" }
+		{
+			s = $0
+			while ((i = index(s, pat)) > 0) {
+				s = substr(s, i + length(pat))
+				val = ""
+				for (j = 1; j <= length(s); j++) {
+					c = substr(s, j, 1)
+					if (c == "\\") {
+						j++
+						val = val substr(s, j, 1)
+						continue
+					}
+					if (c == "\"") {
+						print val
+						exit
+					}
+					val = val c
+				}
+				exit
+			}
+		}
+	' "$_file"
+}
+
+# Parse GitHub /releases/latest JSON in $1 into REL_* variables.
+# Asset objects nest an "uploader" object, so splitting on "}" drops the
+# filename. Classify assets by browser_download_url (filename at the end).
+parse_release() {
+	_js=$1
+	[ -s "$_js" ] || die "empty response from GitHub API"
+	_first=$(head -c 1 "$_js" 2>/dev/null || dd if="$_js" bs=1 count=1 2>/dev/null)
+	[ "$_first" = "{" ] || die "GitHub API did not return JSON (rate limit or network error?)"
+
+	REL_TAG=$(json_unquote_field "$_js" tag_name)
+	[ -n "$REL_TAG" ] || die "could not parse tag_name from GitHub API"
+
+	REL_ISO_URL=""
+	REL_ISO_NAME=""
+	REL_ISO_SIZE=""
+	REL_SHA256=""
+	REL_SHAFILE_URL=""
+
+	# Collect every browser_download_url, then classify by the path name.
+	awk '
+		{
+			key = "\"browser_download_url\":\""
+			s = $0
+			while ((i = index(s, key)) > 0) {
+				s = substr(s, i + length(key))
+				val = ""
+				for (j = 1; j <= length(s); j++) {
+					c = substr(s, j, 1)
+					if (c == "\"") break
+					val = val c
+				}
+				print val
+				s = substr(s, j + 1)
+			}
+		}
+	' "$_js" > "$_js.urls"
+
+	while IFS= read -r _url; do
+		[ -n "$_url" ] || continue
+		_name=${_url##*/}
+		case "$_name" in
+			*.iso.sha256|*.sha256)
+				REL_SHAFILE_URL=$_url
+				;;
+			vesperos-*.iso)
+				REL_ISO_URL=$_url
+				REL_ISO_NAME=$_name
+				;;
+		esac
+	done < "$_js.urls"
+	rm -f "$_js.urls"
+
+	[ -n "$REL_ISO_URL" ] || die "latest release ($REL_TAG) has no vesperos-*.iso asset"
+	if [ -z "$REL_ISO_NAME" ]; then
+		REL_ISO_NAME=${REL_ISO_URL##*/}
+	fi
+
+	# Size and digest sit just before this asset's browser_download_url.
+	# Take the last "size" / "digest" in the prefix so a nested uploader
+	# object (or a previous asset) cannot steal the ISO's values.
+	REL_ISO_SIZE=$(awk -v needle="$REL_ISO_URL" '
+		BEGIN { key = "\"browser_download_url\":\"" needle "\"" }
+		{
+			i = index($0, key)
+			if (i == 0) next
+			pre = substr($0, 1, i)
+			skey = "\"size\":"
+			size = ""
+			rest = pre
+			while ((j = index(rest, skey)) > 0) {
+				rest = substr(rest, j + length(skey))
+				val = ""
+				for (k = 1; k <= length(rest); k++) {
+					c = substr(rest, k, 1)
+					if (c < "0" || c > "9") break
+					val = val c
+				}
+				if (val != "") size = val
+			}
+			print size
+			exit
+		}
+	' "$_js")
+
+	REL_SHA256=$(awk -v needle="$REL_ISO_URL" '
+		BEGIN { key = "\"browser_download_url\":\"" needle "\"" }
+		{
+			i = index($0, key)
+			if (i == 0) next
+			pre = substr($0, 1, i)
+			dkey = "\"digest\":\"sha256:"
+			digest = ""
+			rest = pre
+			while ((j = index(rest, dkey)) > 0) {
+				rest = substr(rest, j + length(dkey))
+				val = ""
+				for (k = 1; k <= length(rest); k++) {
+					c = substr(rest, k, 1)
+					if (c == "\"") break
+					val = val c
+				}
+				if (val != "") digest = val
+			}
+			print digest
+			exit
+		}
+	' "$_js")
+
+	# Fallback: 64 hex digits followed by whitespace and the ISO filename
+	# in the release body (portable: BusyBox awk has no {64} repeats).
+	if [ -z "$REL_SHA256" ]; then
+		REL_SHA256=$(awk -v name="$REL_ISO_NAME" '
+			{
+				s = $0
+				for (i = 1; i <= length(s) - 63; i++) {
+					h = substr(s, i, 64)
+					ok = 1
+					for (k = 1; k <= 64; k++) {
+						c = substr(h, k, 1)
+						if ((c < "0" || c > "9") && (c < "A" || c > "F") && (c < "a" || c > "f")) {
+							ok = 0
+							break
+						}
+					}
+					if (ok != 1) continue
+					rest = substr(s, i + 64)
+					prefix = "  " name
+					# accept one or more spaces/tabs, then exact filename
+					lead = 0
+					for (k = 1; k <= length(rest); k++) {
+						c = substr(rest, k, 1)
+						if (c == " " || c == "\t") { lead++; continue }
+						break
+					}
+					if (lead == 0) continue
+					if (substr(rest, lead + 1, length(name)) == name) {
+						# not name.sha256
+						nxt = substr(rest, lead + 1 + length(name), 1)
+						if (nxt == "" || nxt == " " || nxt == "\t" || nxt == "\n" || nxt == "\\") {
+							print h
+							exit
+						}
+					}
+				}
+			}
+		' "$_js")
+	fi
+
+	REL_VERSION=$(norm_ver "$REL_TAG")
+}
+
+cleanup() {
+	[ "$CLEANED" -eq 1 ] && return 0
+	CLEANED=1
+	if [ -n "$ROOT_MNT" ] && [ -d "$ROOT_MNT" ]; then
+		umount "$ROOT_MNT" 2>/dev/null || umount -l "$ROOT_MNT" 2>/dev/null || true
+	fi
+	if [ -n "$ISO_MNT" ] && [ -d "$ISO_MNT" ]; then
+		umount "$ISO_MNT" 2>/dev/null || umount -l "$ISO_MNT" 2>/dev/null || true
+	fi
+	if [ -d "$WORKDIR" ]; then
+		rm -rf "$WORKDIR"
+	fi
+}
+
+root_uuid() {
+	_uuid=""
+	if [ -f /etc/fstab ]; then
+		_uuid=$(awk '$1 !~ /^#/ && $2=="/" { print $1; exit }' /etc/fstab)
+		case "$_uuid" in
+			UUID=*) _uuid=${_uuid#UUID=} ;;
+			*) _uuid="" ;;
+		esac
+	fi
+	if [ -z "$_uuid" ] && [ -f /boot/grub/grub.cfg ]; then
+		_uuid=$(sed -n 's/.*root=UUID=\([0-9a-fA-F-]*\).*/\1/p' /boot/grub/grub.cfg | head -n1)
+		if [ -z "$_uuid" ]; then
+			_uuid=$(sed -n 's/.*--fs-uuid --set=root \([0-9a-fA-F-]*\).*/\1/p' /boot/grub/grub.cfg | head -n1)
+		fi
+	fi
+	if [ -z "$_uuid" ] && command -v findmnt >/dev/null 2>&1 && command -v blkid >/dev/null 2>&1; then
+		_src=$(findmnt -n -o SOURCE / 2>/dev/null || true)
+		if [ -n "$_src" ]; then
+			_uuid=$(blkid -s UUID -o value "$_src" 2>/dev/null || true)
+		fi
+	fi
+	printf '%s\n' "$_uuid"
+}
+
+update_grub_cfg() {
+	_ver=$1
+	_uuid=$2
+	[ -n "$_uuid" ] || die "could not determine the root filesystem UUID (needed to update GRUB)"
+	mkdir -p /boot/grub
+	if [ -f /boot/grub/grub.cfg ]; then
+		cp -a /boot/grub/grub.cfg /boot/grub/grub.cfg.vesper-update.bak
+	fi
+	_ucode=""
+	if [ -f /boot/amd-ucode.img ]; then
+		_ucode="/boot/amd-ucode.img "
+	fi
+	if [ -f /boot/intel-ucode.img ]; then
+		_ucode="${_ucode}/boot/intel-ucode.img "
+	fi
+	# Keep the same layout vesper-install writes, with the existing root UUID.
+	cat > /boot/grub/grub.cfg <<GCFG
+# VesperOS $_ver
+set default=0
+set timeout=4
+set timeout_style=menu
+insmod ext2
+insmod gzio
+insmod part_gpt
+insmod part_msdos
+insmod all_video
+set menu_color_normal=light-cyan/black
+set menu_color_highlight=black/light-cyan
+search --no-floppy --fs-uuid --set=root $_uuid
+menuentry "VesperOS $_ver" {
+	linux /boot/vmlinuz-lts root=UUID=$_uuid rw quiet rootfstype=ext4
+	initrd ${_ucode}/boot/initramfs-lts
+}
+menuentry "VesperOS $_ver (verbose)" {
+	linux /boot/vmlinuz-lts root=UUID=$_uuid rw rootfstype=ext4
+	initrd ${_ucode}/boot/initramfs-lts
+}
+menuentry "VesperOS $_ver (safe graphics)" {
+	linux /boot/vmlinuz-lts root=UUID=$_uuid rw quiet rootfstype=ext4 vesper.safe=1
+	initrd ${_ucode}/boot/initramfs-lts
+}
+GCFG
+}
+
+merge_runlevels() {
+	_src=$1
+	[ -d "$_src/etc/runlevels" ] || return 0
+	# Add new default service links; never remove ones the user enabled.
+	find "$_src/etc/runlevels" \( -type l -o -type f \) 2>/dev/null | while IFS= read -r _p; do
+		_rel=${_p#"$_src/etc/runlevels/"}
+		_dest="/etc/runlevels/$_rel"
+		if [ ! -e "$_dest" ] && [ ! -L "$_dest" ]; then
+			mkdir -p "$(dirname "$_dest")"
+			cp -a "$_p" "$_dest"
+		fi
+	done
+}
+
+apply_update() {
+	_src=$1
+	_newver=$2
+	[ -d "$_src/bin" ] || [ -d "$_src/usr" ] || die "mounted rootfs looks empty"
+
+	# Replace the running copy of this script only after the shell has it open
+	# from a stable inode: rsync uses a temp file + rename, which is safe.
+
+	log "updating /boot (kernel + microcode; keeping GRUB and ESP)"
+	mkdir -p /boot
+	for f in vmlinuz-lts vmlinuz-* System.map-* config-* amd-ucode.img intel-ucode.img; do
+		# shellcheck disable=SC2086
+		for srcf in $_src/boot/$f; do
+			[ -e "$srcf" ] || continue
+			case "$(basename "$srcf")" in
+				initramfs-*|grub) continue ;;
+			esac
+			cp -a "$srcf" /boot/
+		done
+	done
+	if [ ! -f /boot/vmlinuz-lts ] && [ -e /boot/vmlinuz-* ]; then
+		ln -sfn "$(ls -1 /boot/vmlinuz-* | head -n1)" /boot/vmlinuz-lts
+	fi
+
+	log "updating system directories (permissions and setuid bits preserved)"
+	# --delete on /usr except /usr/local, so user tools in /usr/local stay.
+	if [ -d "$_src/usr" ]; then
+		rsync -aHAX --numeric-ids --info=progress2 --delete \
+			--exclude=/local \
+			"$_src/usr/" /usr/
+		if [ -d "$_src/usr/local" ]; then
+			rsync -aHAX --numeric-ids --info=progress2 \
+				"$_src/usr/local/" /usr/local/
+		fi
+	fi
+	for d in bin sbin lib lib64 opt; do
+		if [ -d "$_src/$d" ]; then
+			mkdir -p "/$d"
+			rsync -aHAX --numeric-ids --info=progress2 \
+				"$_src/$d/" "/$d/"
+		fi
+	done
+
+	log "updating /etc (preserving accounts, fstab, network, ssh, doas, timezone)"
+	if [ -d "$_src/etc" ]; then
+		rsync -aHAX --numeric-ids --info=progress2 \
+			--exclude=/fstab \
+			--exclude=/passwd --exclude=/passwd- \
+			--exclude=/shadow --exclude=/shadow- \
+			--exclude=/group --exclude=/group- \
+			--exclude=/gshadow --exclude=/gshadow- \
+			--exclude=/hostname \
+			--exclude=/hosts \
+			--exclude=/machine-id \
+			--exclude=/network/ \
+			--exclude=/wpa_supplicant/ \
+			--exclude=/iwd/ \
+			--exclude=/NetworkManager/ \
+			--exclude=/ssh/ \
+			--exclude=/doas.conf \
+			--exclude=/localtime \
+			--exclude=/timezone \
+			--exclude=/resolv.conf \
+			--exclude=/runlevels/ \
+			"$_src/etc/" /etc/
+		merge_runlevels "$_src"
+	fi
+
+	# Installed identity: never leave VARIANT=Live on a disk install.
+	if [ -f /etc/os-release ]; then
+		if grep -q '^VARIANT=' /etc/os-release; then
+			sed -i 's/^VARIANT=.*/VARIANT="Installed"/; s/^VARIANT_ID=.*/VARIANT_ID="installed"/' /etc/os-release
+		else
+			printf 'VARIANT="Installed"\nVARIANT_ID="installed"\n' >> /etc/os-release
+		fi
+		cp -a /etc/os-release /usr/lib/os-release 2>/dev/null || true
+		mkdir -p /usr/share/vesper
+		cp -a /etc/os-release /usr/share/vesper/os-release 2>/dev/null || true
+	fi
+	if [ -f /etc/motd ]; then
+		sed -i 's/live system/system/' /etc/motd 2>/dev/null || true
+	fi
+
+	log "regenerating initramfs"
+	_kver=""
+	if [ -d /lib/modules ]; then
+		if [ -d "/lib/modules/$(uname -r)" ] && [ -d "$_src/lib/modules/$(uname -r)" ]; then
+			_kver=$(uname -r)
+		else
+			# Prefer the kernel that just arrived in the new image.
+			_kver=$(ls -1 "$_src/lib/modules" 2>/dev/null | head -n1)
+		fi
+	fi
+	if [ -n "$_kver" ] && command -v mkinitfs >/dev/null 2>&1; then
+		if ! mkinitfs -o /boot/initramfs-lts "$_kver"; then
+			log "mkinitfs failed; copying initramfs-lts from the new image"
+			if [ -f "$_src/boot/initramfs-lts" ]; then
+				cp -a "$_src/boot/initramfs-lts" /boot/initramfs-lts
+			else
+				die "mkinitfs failed and the image has no /boot/initramfs-lts"
+			fi
+		fi
+	elif [ -f "$_src/boot/initramfs-lts" ]; then
+		cp -a "$_src/boot/initramfs-lts" /boot/initramfs-lts
+	else
+		die "no mkinitfs and no /boot/initramfs-lts in the new image"
+	fi
+
+	log "updating GRUB menu (keeping root UUID)"
+	_uuid=$(root_uuid)
+	update_grub_cfg "$_newver" "$_uuid"
+
+	sync
+}
+
+# --- args ---
+while [ $# -gt 0 ]; do
+	case "$1" in
+		-h|--help) usage; exit 0 ;;
+		--check) CHECK=1 ;;
+		--force) FORCE=1 ;;
+		--yes|-y) YES=1 ;;
+		--continue-from)
+			# Internal: re-exec after download, from a copy outside /usr.
+			[ $# -ge 2 ] || die "--continue-from needs a directory"
+			CONTINUE=1
+			WORKDIR=$2
+			shift
+			;;
+		*)
+			die "unknown option: $1 (try --help)"
+			;;
+	esac
+	shift
+done
+
+installed_version
+
+if [ "$CHECK" -eq 1 ]; then
+	need_cmd awk
+	_tmp=$(mktemp /var/tmp/vesper-check.XXXXXX 2>/dev/null || mktemp /tmp/vesper-check.XXXXXX)
+	if ! http_get "$API_URL" "$_tmp" quiet; then
+		rm -f "$_tmp"
+		die "failed to query $API_URL"
+	fi
+	# parse_release may write $_tmp.assets next to it
+	if ! parse_release "$_tmp"; then
+		rm -f "$_tmp" "$_tmp.assets"
+		die "failed to parse GitHub release metadata"
+	fi
+	rm -f "$_tmp" "$_tmp.assets"
+	_inst=${INSTALLED:-unknown}
+	_pretty=${INSTALLED_PRETTY:-VesperOS}
+	printf 'Installed : %s%s\n' "$_inst" "${INSTALLED_PRETTY:+  ($INSTALLED_PRETTY)}"
+	printf 'Latest    : %s  (tag %s)\n' "$REL_VERSION" "$REL_TAG"
+	printf 'Repo      : %s\n' "$REPO"
+	printf 'ISO       : %s\n' "$REL_ISO_URL"
+	if [ -n "$REL_SHA256" ]; then
+		printf 'SHA256    : %s\n' "$REL_SHA256"
+	elif [ -n "$REL_SHAFILE_URL" ]; then
+		printf 'SHA256    : (from %s, not downloaded in --check)\n' "$REL_SHAFILE_URL"
+	else
+		printf 'SHA256    : (not published for this release)\n'
+	fi
+	if is_live_session; then
+		printf 'Mode      : live ISO (update is only supported on an installed disk system)\n'
+	fi
+	if [ -z "$INSTALLED" ]; then
+		printf 'Status    : cannot read an installed VesperOS version on this system\n'
+		exit 0
+	fi
+	if [ "$(norm_ver "$INSTALLED")" = "$REL_VERSION" ]; then
+		printf 'Status    : up to date\n'
+		exit 0
+	fi
+	if ver_lt "$INSTALLED" "$REL_VERSION"; then
+		printf 'Status    : update available\n'
+		exit 0
+	fi
+	printf 'Status    : installed version is newer than the latest release\n'
+	exit 0
+fi
+
+# Actual update requires root and an installed disk system.
+if [ "$CONTINUE" -eq 1 ]; then
+	need_root "$0" --continue-from "$WORKDIR" ${FORCE:+--force} ${YES:+--yes}
+else
+	need_root "$0" ${FORCE:+--force} ${YES:+--yes}
+fi
+
+if is_live_session; then
+	die "refusing to run on a live ISO session; install to disk first (vesper-install), then run: doas vesper-update"
+fi
+
+need_cmd awk
+need_cmd rsync
+need_cmd mount
+need_cmd umount
+need_cmd sha256sum
+need_cmd df
+
+if [ "$CONTINUE" -eq 1 ]; then
+	# Resume after re-exec: metadata and mounts should already exist, but
+	# re-establish cleanup and remount if needed.
+	trap cleanup EXIT INT TERM
+	ISO_MNT="$WORKDIR/iso"
+	ROOT_MNT="$WORKDIR/rootfs"
+	[ -f "$WORKDIR/meta" ] || die "missing $WORKDIR/meta (incomplete update state)"
+	# shellcheck disable=SC1091
+	. "$WORKDIR/meta"
+	if ! mountpoint -q "$ISO_MNT" 2>/dev/null && ! awk -v m="$ISO_MNT" '$2==m { found=1 } END { exit found?0:1 }' /proc/mounts; then
+		mkdir -p "$ISO_MNT"
+		mount -o ro,loop -t iso9660 "$WORKDIR/$REL_ISO_NAME" "$ISO_MNT" 2>/dev/null || \
+			mount -o ro,loop "$WORKDIR/$REL_ISO_NAME" "$ISO_MNT" || \
+			die "could not remount the ISO"
+	fi
+	_sq="$ISO_MNT/live/rootfs.squashfs"
+	[ -f "$_sq" ] || die "ISO is missing live/rootfs.squashfs"
+	if ! awk -v m="$ROOT_MNT" '$2==m { found=1 } END { exit found?0:1 }' /proc/mounts; then
+		mkdir -p "$ROOT_MNT"
+		mount -o ro,loop -t squashfs "$_sq" "$ROOT_MNT" || die "could not remount rootfs.squashfs"
+	fi
+	apply_update "$ROOT_MNT" "$REL_VERSION"
+	cleanup
+	trap - EXIT INT TERM
+	cat <<DONE
+
+VesperOS has been updated to $REL_VERSION.
+
+Reboot now so the new kernel and libraries are used:
+  doas reboot
+
+Your files, accounts, Wi-Fi, and disk layout were not touched.
+DONE
+	exit 0
+fi
+
+# Query latest release, then download to disk-backed storage (not /tmp).
+mkdir -p /var/tmp
+# Clear a leftover work dir only if it is not mounted.
+if [ -d "$WORKDIR" ]; then
+	for m in "$WORKDIR/rootfs" "$WORKDIR/iso"; do
+		umount "$m" 2>/dev/null || umount -l "$m" 2>/dev/null || true
+	done
+	rm -rf "$WORKDIR"
+fi
+mkdir -p "$WORKDIR"
+trap cleanup EXIT INT TERM
+
+log "installed version: ${INSTALLED:-unknown}"
+log "querying GitHub: $API_URL"
+if ! http_get "$API_URL" "$WORKDIR/release.json" quiet; then
+	die "failed to query $API_URL"
+fi
+parse_release "$WORKDIR/release.json"
+log "latest release: $REL_VERSION (tag $REL_TAG)"
+
+if [ -z "$INSTALLED" ]; then
+	die "could not read the installed version (/etc/os-release). Is this VesperOS?"
+fi
+
+if [ "$(norm_ver "$INSTALLED")" = "$REL_VERSION" ] && [ "$FORCE" -ne 1 ]; then
+	log "already up to date ($REL_VERSION). Use --force to reinstall this version."
+	cleanup
+	trap - EXIT INT TERM
+	exit 0
+fi
+
+if ver_lt "$REL_VERSION" "$INSTALLED" && [ "$FORCE" -ne 1 ]; then
+	die "installed $INSTALLED is newer than latest $REL_VERSION (use --force to install anyway)"
+fi
+
+if [ "$YES" -ne 1 ]; then
+	[ -t 0 ] || die "refusing to update without --yes (stdin is not a terminal)"
+	printf 'Update VesperOS %s -> %s? [y/N] ' "$INSTALLED" "$REL_VERSION"
+	read -r _ans
+	case "$_ans" in
+		y|Y|yes|YES) ;;
+		*) die "aborted" ;;
+	esac
+fi
+
+# Free space: ISO size (or 800 MiB guess) + 64 MiB headroom, compared in KiB
+# so 32-bit shell arithmetic cannot overflow on a multi-gigabyte disk.
+_need=${REL_ISO_SIZE:-838860800}
+_need_k=$((_need / 1024 + 65536))
+_avail_k=$(df -kP "$WORKDIR" | awk 'NR==2 { print $4 }')
+[ -n "$_avail_k" ] || die "could not measure free space on $WORKDIR"
+if [ "$_avail_k" -lt "$_need_k" ]; then
+	die "not enough free space in $WORKDIR (need $((_need_k / 1024)) MiB, have $((_avail_k / 1024)) MiB)"
+fi
+
+if [ -n "$REL_SHAFILE_URL" ]; then
+	log "downloading checksum file"
+	http_get "$REL_SHAFILE_URL" "$WORKDIR/iso.sha256" quiet || die "failed to download SHA256 file"
+	_file_sha=$(awk '{ print $1; exit }' "$WORKDIR/iso.sha256")
+	if [ -n "$_file_sha" ] && [ -n "$REL_SHA256" ] && [ "$_file_sha" != "$REL_SHA256" ]; then
+		die "SHA256 from the API digest and the .sha256 file do not match"
+	fi
+	if [ -z "$REL_SHA256" ]; then
+		REL_SHA256=$_file_sha
+	fi
+fi
+
+log "downloading $REL_ISO_NAME"
+http_get "$REL_ISO_URL" "$WORKDIR/$REL_ISO_NAME" || die "failed to download $REL_ISO_URL"
+
+if [ -n "$REL_SHA256" ]; then
+	log "verifying SHA256"
+	_got=$(sha256sum "$WORKDIR/$REL_ISO_NAME" | awk '{ print $1 }')
+	if [ "$_got" != "$REL_SHA256" ]; then
+		die "SHA256 mismatch (expected $REL_SHA256, got $_got). Aborting."
+	fi
+	log "SHA256 ok"
+else
+	log "warning: no SHA256 published for this release; skipping verification"
+fi
+
+log "mounting ISO and rootfs.squashfs"
+ISO_MNT="$WORKDIR/iso"
+ROOT_MNT="$WORKDIR/rootfs"
+mkdir -p "$ISO_MNT" "$ROOT_MNT"
+mount -o ro,loop -t iso9660 "$WORKDIR/$REL_ISO_NAME" "$ISO_MNT" 2>/dev/null || \
+	mount -o ro,loop "$WORKDIR/$REL_ISO_NAME" "$ISO_MNT" || \
+	die "could not mount the ISO (loop/iso9660)"
+_sq="$ISO_MNT/live/rootfs.squashfs"
+[ -f "$_sq" ] || die "ISO is missing live/rootfs.squashfs"
+mount -o ro,loop -t squashfs "$_sq" "$ROOT_MNT" || die "could not mount rootfs.squashfs (loop/squashfs)"
+
+# Persist metadata, then re-exec from the work dir so rsync can replace /usr safely.
+{
+	printf 'REL_TAG=%s\n' "$REL_TAG"
+	printf 'REL_VERSION=%s\n' "$REL_VERSION"
+	printf 'REL_ISO_NAME=%s\n' "$REL_ISO_NAME"
+	printf 'REL_ISO_URL=%s\n' "$REL_ISO_URL"
+	printf 'REL_SHA256=%s\n' "$REL_SHA256"
+} > "$WORKDIR/meta"
+
+cp -a "$0" "$WORKDIR/vesper-update.run"
+chmod 700 "$WORKDIR/vesper-update.run"
+log "applying update to $REL_VERSION"
+# Drop the EXIT trap so cleanup does not run (and unmount) on exec.
+trap - EXIT
+exec "$WORKDIR/vesper-update.run" --continue-from "$WORKDIR"

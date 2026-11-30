@@ -147,6 +147,18 @@ Preview without writing: `doas vesper-install --dry-run` or
 
 **The chosen disk is erased.** Use a spare drive or virtual disk, not the live USB.
 
+## Updating
+
+On an installed VesperOS system, update in place without erasing the disk.
+User files, accounts, network settings, and the disk layout are preserved.
+
+```bash
+vesper-update --check
+doas vesper-update
+```
+
+Reboot after a successful update.
+
 ## Layout
 
 ```
