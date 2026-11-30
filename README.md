@@ -130,8 +130,6 @@ forces that path (`vesper.safe=1`).
 From the live session:
 
 ```bash
-vesper-ctl install
-# same as:
 doas vesper-install
 ```
 
@@ -144,8 +142,8 @@ This is a **real VesperOS installer** (not `setup-alpine`). It:
 5. Writes `/etc/fstab`, hostname, and timezone
 6. Builds an initramfs and installs GRUB so the disk boots on its own
 
-Preview without writing: `vesper-install --dry-run` or
-`vesper-install --disk /dev/sda --dry-run`.
+Preview without writing: `doas vesper-install --dry-run` or
+`doas vesper-install --disk /dev/sda --dry-run`.
 
 **The chosen disk is erased.** Use a spare drive or virtual disk, not the live USB.
 
