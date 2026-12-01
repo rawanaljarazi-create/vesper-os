@@ -1,0 +1,6 @@
+#!/bin/sh
+# Apply the container-tools migration after an in-place update whose
+# already-running updater did not.
+[ -x /usr/local/sbin/vesper-nspawn-migrate ] || exit 0
+/usr/local/sbin/vesper-nspawn-migrate >/dev/null 2>&1 || true
+exit 0

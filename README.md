@@ -39,7 +39,7 @@ A custom **Alpine Linux** live (and installable) system with a clean, minimal
 
 ## Flash the ISO to a USB stick
 
-Download the latest hybrid BIOS + UEFI x86_64 ISO (~709 MiB) and its SHA256
+Download the latest hybrid BIOS + UEFI x86_64 ISO (~672 MiB) and its SHA256
 checksum from the
 [latest release](https://github.com/rawanaljarazi-create/vesper-os/releases/latest).
 The ISO boots on firmware with Secure Boot disabled; it does not ship a
@@ -127,12 +127,44 @@ also get a **settings** button on the waybar. Super+comma opens Settings.
 - **Workspaces / window title** — click to switch
 - **Clock** — `vesper-ctl info`
 - **Wi-Fi** — opens `nmtui` in a terminal
-- **Volume** — click to mute, scroll to change (pamixer)
+- **Volume** — click opens pavucontrol; right-click mutes; scroll changes volume (wpctl)
 - **Battery** — capacity / charging
 - **settings** — VesperOS settings (new installs; existing user configs are left alone)
 - **power** — lock / logout / reboot / shutdown (fuzzel)
 
 `vesper-ctl wifi` also opens `nmtui`. `vesper-ctl wifi list` uses `nmcli`.
+
+## Containers
+
+VesperOS can run other systems in containers (systemd-nspawn style) without
+switching the host to systemd. The host stays on BusyBox init and OpenRC.
+Machines are stored in `/var/lib/machines`. The host network is shared.
+
+```bash
+vesper-ctl container create mybox alpine    # also: debian, ubuntu, arch, fedora
+vesper-ctl container list
+vesper-ctl container start mybox            # boot the guest's own init
+vesper-ctl container shell mybox
+vesper-ctl container run mybox firefox      # GUI app on the Hyprland desktop
+vesper-ctl container stop mybox
+vesper-ctl container remove mybox           # asks for confirmation
+```
+
+`create` bootstraps Alpine with `apk --root`, Debian/Ubuntu with `debootstrap`,
+and Arch/Fedora from official rootfs / container images. `start` runs the
+guest init (`/sbin/init` or systemd inside the machine). `run` bind-mounts the
+Wayland socket, `XDG_RUNTIME_DIR`, PipeWire/Pulse sockets, `/dev/dri`, and
+`/tmp/.X11-unix` so apps appear on the desktop with sound.
+
+**Limits:** systemd can run *inside* a guest (cgroup2 is mounted and
+`container=vesper-nspawn` is set) even though the host does not use systemd.
+Some guest units that expect host udev, logind, or a full systemd machine
+manager may still fail. There is no host `machinectl` integration. Graphical
+apps need a logged-in Hyprland session, and the compositor may only accept
+connections from the same user id (a `vesper` user is created in new machines).
+
+The low-level runtime is `vesper-nspawn` (common flags: `-D`, `-b`/`--boot`,
+`--bind`, `--bind-ro`, `-M`, `-u`, `-E`, `--private-network`).
 
 ## Install to disk
 

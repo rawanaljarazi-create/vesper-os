@@ -1,0 +1,490 @@
+#!/bin/sh
+# vesper-nspawn — systemd-nspawn-style container runtime for VesperOS.
+# Uses util-linux unshare/nsenter. The host stays on BusyBox init + OpenRC;
+# this is not systemd and does not require systemd on the host.
+# Common flags: -D/--directory, -B/--boot (-b), --bind, --bind-ro,
+# -M/--machine, -u/--user, --private-network, -E/--setenv, then a command.
+set -u
+
+usage() {
+	cat <<'USAGE'
+vesper-nspawn — run a command or init in a container rootfs
+
+  vesper-nspawn -D <dir> [-M name] [-b] [--bind src[:dest]] [--bind-ro src[:dest]]
+                [-u user] [-E NAME=value] [--private-network] [--gui] [command...]
+
+  -D, --directory DIR   container root filesystem
+  -b, --boot            run the container's init (OpenRC or systemd)
+  -M, --machine NAME    hostname / machine name
+  -u, --user USER       run the command as USER inside the container
+  -E, --setenv NAME=VAL set an environment variable
+  --bind SRC[:DEST]     bind-mount SRC at DEST (default DEST=SRC)
+  --bind-ro SRC[:DEST]  read-only bind-mount
+  --private-network     new network namespace (loopback only)
+  --gui                 bind Wayland, X11, PipeWire/pulse, and /dev/dri
+                        so graphical apps can appear on the host desktop
+
+The host network is shared unless --private-network is given.
+USAGE
+}
+
+die() { printf 'vesper-nspawn: %s\n' "$*" >&2; exit 1; }
+
+need_root() {
+	if [ "$(id -u)" -eq 0 ]; then
+		return 0
+	fi
+	self=$0
+	case "$self" in
+		/*) ;;
+		*)
+			if command -v "$self" >/dev/null 2>&1; then
+				self=$(command -v "$self")
+			fi
+			case "$self" in
+				/*) ;;
+				*) self=$(CDPATH= cd -- "$(dirname -- "$self")" && pwd)/$(basename -- "$self") ;;
+			esac
+			;;
+	esac
+	if command -v doas >/dev/null 2>&1; then
+		exec doas "$self" "$@"
+	elif command -v sudo >/dev/null 2>&1; then
+		exec sudo "$self" "$@"
+	fi
+	die "root required (install doas)"
+}
+
+ROOT=""
+MACHINE=""
+BOOT=0
+PRIVATE_NET=0
+GUI=0
+USER_SPEC=""
+BIND_LIST=""   # lines: rw|ro<TAB>src<TAB>dest
+SETENV_LIST=""
+CMD_SET=0
+
+append_bind() {
+	_mode=$1
+	_spec=$2
+	_src=${_spec%%:*}
+	_dest=$_spec
+	case "$_spec" in
+		*:* ) _dest=${_spec#*:} ;;
+	esac
+	[ -n "$_src" ] && [ -n "$_dest" ] || die "invalid bind: $_spec"
+	BIND_LIST="${BIND_LIST}${_mode}	${_src}	${_dest}
+"
+}
+
+# ---- stage 2: already inside the new namespaces, we are (or will be) pid 1 ----
+stage2() {
+	spec=$1
+	# shellcheck disable=SC1090
+	. "$spec" || die "cannot read spec"
+
+	# Make all existing mounts private so host mounts don't leak either way.
+	mount --make-rprivate / 2>/dev/null || true
+
+	[ -d "$ROOT" ] || die "rootfs disappeared: $ROOT"
+	[ -n "$MACHINE" ] && hostname "$MACHINE" 2>/dev/null || true
+
+	if [ "${PRIVATE_NET:-0}" -eq 1 ] && command -v ip >/dev/null 2>&1; then
+		ip link set lo up 2>/dev/null || true
+	fi
+
+	# Bind the tree on itself so we can mount onto it safely.
+	mount --bind "$ROOT" "$ROOT"
+	mount --make-private "$ROOT" 2>/dev/null || true
+
+	mkdir -p "$ROOT/proc" "$ROOT/sys" "$ROOT/sys/fs/cgroup" "$ROOT/dev" \
+		"$ROOT/dev/pts" "$ROOT/dev/shm" "$ROOT/tmp" "$ROOT/run" "$ROOT/etc"
+
+	mount -t proc proc "$ROOT/proc"
+	mount -t sysfs -o nosuid,noexec,nodev,ro sysfs "$ROOT/sys" 2>/dev/null \
+		|| mount -t sysfs sysfs "$ROOT/sys"
+	# cgroup2 for systemd guests. Prefer a dedicated subtree; fall back to a bind.
+	_cg="$ROOT/sys/fs/cgroup"
+	mkdir -p "$_cg"
+	if [ -d /sys/fs/cgroup ]; then
+		_slice="/sys/fs/cgroup/vesper-machines"
+		mkdir -p "$_slice" 2>/dev/null || true
+		if [ -w "$_slice" ] || mkdir -p "$_slice/$MACHINE" 2>/dev/null; then
+			mkdir -p "$_slice/$MACHINE" 2>/dev/null || true
+			if [ -f "$_slice/cgroup.subtree_control" ]; then
+				# Enable common controllers on the parent, ignore errors.
+				printf '+cpuset +cpu +io +memory +pids\n' > "$_slice/cgroup.subtree_control" 2>/dev/null || true
+			fi
+			if [ -f /sys/fs/cgroup/cgroup.procs ]; then
+				printf '%s\n' "$$" > "$_slice/$MACHINE/cgroup.procs" 2>/dev/null || true
+			fi
+			mount --bind "$_slice/$MACHINE" "$_cg" 2>/dev/null \
+				|| mount -t cgroup2 -o nsdelegate cgroup2 "$_cg" 2>/dev/null \
+				|| mount --bind /sys/fs/cgroup "$_cg" 2>/dev/null \
+				|| true
+		else
+			mount -t cgroup2 -o nsdelegate cgroup2 "$_cg" 2>/dev/null \
+				|| mount --bind /sys/fs/cgroup "$_cg" 2>/dev/null || true
+		fi
+	else
+		mount -t cgroup2 -o nsdelegate cgroup2 "$_cg" 2>/dev/null || true
+	fi
+
+	mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs "$ROOT/dev"
+	mkdir -p "$ROOT/dev/pts" "$ROOT/dev/shm" "$ROOT/dev/mqueue"
+	mount -t devpts -o newinstance,ptmxmode=0666,mode=0620,nosuid,noexec devpts "$ROOT/dev/pts" 2>/dev/null \
+		|| mount -t devpts devpts "$ROOT/dev/pts"
+	ln -sf pts/ptmx "$ROOT/dev/ptmx"
+	mount -t tmpfs -o mode=1777,nosuid,nodev shm "$ROOT/dev/shm"
+	mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs "$ROOT/tmp"
+	mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs "$ROOT/run"
+	mkdir -p "$ROOT/run/lock" "$ROOT/run/user" "$ROOT/run/systemd"
+
+	for _n in null zero full random urandom tty console; do
+		if [ -e "/dev/$_n" ]; then
+			if [ -c "/dev/$_n" ]; then
+				_majmin=$(printf '%s' "$(stat -c '%t %T' "/dev/$_n" 2>/dev/null || true)")
+			fi
+			# bind the host node (works for char devices)
+			touch "$ROOT/dev/$_n" 2>/dev/null || mknod "$ROOT/dev/$_n" c 1 3 2>/dev/null || true
+			if [ -e "/dev/$_n" ]; then
+				rm -f "$ROOT/dev/$_n"
+				# recreate as a regular file to bind over, or use mknod
+				touch "$ROOT/dev/$_n"
+				mount --bind "/dev/$_n" "$ROOT/dev/$_n" 2>/dev/null || {
+					rm -f "$ROOT/dev/$_n"
+					cp -a "/dev/$_n" "$ROOT/dev/$_n" 2>/dev/null || true
+				}
+			fi
+		fi
+	done
+	ln -sf /proc/self/fd "$ROOT/dev/fd"
+	ln -sf /proc/self/fd/0 "$ROOT/dev/stdin"
+	ln -sf /proc/self/fd/1 "$ROOT/dev/stdout"
+	ln -sf /proc/self/fd/2 "$ROOT/dev/stderr"
+	ln -sf /proc/kcore "$ROOT/dev/core" 2>/dev/null || true
+
+	# DNS + timezone follow the host.
+	if [ -f /etc/resolv.conf ]; then
+		if [ -L "$ROOT/etc/resolv.conf" ] || [ -f "$ROOT/etc/resolv.conf" ]; then
+			:
+		fi
+		# Replace with a regular file we can bind over (symlink to stub resolvers break binds).
+		rm -f "$ROOT/etc/resolv.conf"
+		touch "$ROOT/etc/resolv.conf"
+		mount --bind /etc/resolv.conf "$ROOT/etc/resolv.conf" 2>/dev/null \
+			|| cp /etc/resolv.conf "$ROOT/etc/resolv.conf" 2>/dev/null || true
+	fi
+	if [ -e /etc/localtime ]; then
+		mkdir -p "$ROOT/etc"
+		if [ ! -e "$ROOT/etc/localtime" ]; then
+			touch "$ROOT/etc/localtime"
+		fi
+		# If it's a symlink, replace with a file for the bind.
+		if [ -L "$ROOT/etc/localtime" ]; then
+			rm -f "$ROOT/etc/localtime"
+			touch "$ROOT/etc/localtime"
+		fi
+		mount --bind /etc/localtime "$ROOT/etc/localtime" 2>/dev/null || true
+	fi
+
+	# Requested binds (after the base mounts).
+	# BIND file format: mode src dest  (NUL-safe enough: tabs).
+	if [ -n "${BIND_FILE:-}" ] && [ -f "$BIND_FILE" ]; then
+		while IFS='	' read -r _mode _src _dest; do
+			[ -n "${_src:-}" ] || continue
+			[ -n "${_dest:-}" ] || _dest=$_src
+			# Paths inside the container.
+			_target=$_dest
+			case "$_target" in
+				/*) ;;
+				*) _target="/$_target" ;;
+			esac
+			_mp="$ROOT$_target"
+			if [ -d "$_src" ] || [ -d "$_mp" ]; then
+				mkdir -p "$_mp"
+			else
+				mkdir -p "$(dirname "$_mp")"
+				[ -e "$_mp" ] || touch "$_mp" 2>/dev/null || mkdir -p "$_mp"
+			fi
+			if [ -e "$_src" ] || [ -L "$_src" ] || [ -d "$_src" ]; then
+				mount --bind "$_src" "$_mp" || die "bind failed: $_src -> $_dest"
+				if [ "$_mode" = "ro" ]; then
+					mount -o remount,ro,bind "$_mp" 2>/dev/null || true
+				fi
+			fi
+		done < "$BIND_FILE"
+	fi
+
+	# systemd-in-container hints (also read by some udev/dbus helpers).
+	export container="${container:-vesper-nspawn}"
+	export container_uuid="${container_uuid:-}"
+	printf '%s\n' "$container" > "$ROOT/run/systemd/container" 2>/dev/null || true
+
+	if [ -n "${SETENV_FILE:-}" ] && [ -f "$SETENV_FILE" ]; then
+		while IFS= read -r _line; do
+			[ -n "$_line" ] || continue
+			export "$_line"
+		done < "$SETENV_FILE"
+	fi
+
+	# Command / init
+	_cmd=${CMD0:-}
+	if [ "${BOOT:-0}" -eq 1 ] && [ -z "$_cmd" ]; then
+		# -x follows symlinks on the *host*, so an absolute /sbin/init ->
+		# /bin/busybox link looks dangling outside the rootfs. Accept links too.
+		_cmd=""
+		for _c in /usr/lib/systemd/systemd /lib/systemd/systemd /sbin/init /usr/sbin/init; do
+			if [ -x "$ROOT$_c" ] || [ -L "$ROOT$_c" ]; then
+				_cmd=$_c
+				break
+			fi
+		done
+		if [ -z "$_cmd" ]; then
+			die "no init found in $ROOT (tried systemd and /sbin/init)"
+		fi
+		set -- "$_cmd"
+	else
+		# shellcheck disable=SC2086
+		if [ -n "${CMD_FILE:-}" ] && [ -f "$CMD_FILE" ]; then
+			# first line is argv0, rest argv — use a simple eval-safe store: NUL not portable in sh easily.
+			# CMD_FILE is one argument per line.
+			_set=0
+			set --
+			while IFS= read -r _a; do
+				if [ "$_set" -eq 0 ]; then
+					set -- "$_a"
+					_set=1
+				else
+					set -- "$@" "$_a"
+				fi
+			done < "$CMD_FILE"
+			[ "$_set" -eq 1 ] || set -- /bin/sh
+		else
+			set -- /bin/sh
+		fi
+	fi
+
+	# Drop to a container user if requested.
+	if [ -n "${USER_SPEC:-}" ]; then
+		if [ -x "$ROOT/usr/bin/su" ] || [ -x "$ROOT/bin/su" ]; then
+			_su=/bin/su
+			[ -x "$ROOT/usr/bin/su" ] && _su=/usr/bin/su
+			# Build a single command string for su -c
+			_cmdstr=""
+			for _a in "$@"; do
+				# POSIX-ish single-quote escape
+				_q=$(printf "%s" "$_a" | sed "s/'/'\\\\''/g")
+				_cmdstr="$_cmdstr '$_q'"
+			done
+			set -- "$_su" -s /bin/sh -c "export container=\"$container\"; cd /; exec $_cmdstr" "$USER_SPEC"
+		fi
+	fi
+
+	cd "$ROOT" || die "cannot cd $ROOT"
+	exec chroot "$ROOT" "$@"
+}
+
+if [ "${1:-}" = "--stage2" ]; then
+	shift
+	stage2 "${1:-}"
+	exit 1
+fi
+
+# Re-entered via doas/sudo after the caller folded flags into a spec file.
+if [ "${1:-}" = "--from-spec" ]; then
+	FROM_SPEC=${2:-}
+	[ -n "$FROM_SPEC" ] && [ -f "$FROM_SPEC" ] || die "missing --from-spec file"
+	# shellcheck disable=SC1090
+	. "$FROM_SPEC" || die "cannot read $FROM_SPEC"
+	BIND_FILE=${BIND_FILE:-$FROM_SPEC.binds}
+	SETENV_FILE=${SETENV_FILE:-$FROM_SPEC.env}
+	CMD_FILE=${CMD_FILE:-$FROM_SPEC.cmd}
+	if [ "$(id -u)" -ne 0 ]; then
+		need_root --from-spec "$FROM_SPEC"
+	fi
+	command -v unshare >/dev/null 2>&1 || die "unshare not found (util-linux)"
+	UNSHARE_OPTS="--fork --pid --mount --uts --ipc --propagation private"
+	[ "${PRIVATE_NET:-0}" -eq 1 ] && UNSHARE_OPTS="$UNSHARE_OPTS --net"
+	{
+		printf 'BIND_FILE=%s\n' "$BIND_FILE"
+		printf 'SETENV_FILE=%s\n' "$SETENV_FILE"
+		printf 'CMD_FILE=%s\n' "$CMD_FILE"
+		printf 'container=vesper-nspawn\n'
+	} >> "$FROM_SPEC"
+	# shellcheck disable=SC2086
+	if unshare --kill-child --help >/dev/null 2>&1; then
+		exec unshare --kill-child $UNSHARE_OPTS -- "$0" --stage2 "$FROM_SPEC"
+	fi
+	exec unshare $UNSHARE_OPTS -- "$0" --stage2 "$FROM_SPEC"
+fi
+
+# ---- parse arguments (stage 1) ----
+SAVED_GUI_RUNTIME=${XDG_RUNTIME_DIR:-}
+SAVED_GUI_WAYLAND=${WAYLAND_DISPLAY:-}
+SAVED_GUI_DISPLAY=${DISPLAY:-}
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+		-h|--help) usage; exit 0 ;;
+		-D|--directory) [ $# -ge 2 ] || die "option $1 needs an argument"; ROOT=$2; shift 2 ;;
+		--directory=*) ROOT=${1#*=}; shift ;;
+		-b|--boot) BOOT=1; shift ;;
+		-M|--machine) [ $# -ge 2 ] || die "option $1 needs an argument"; MACHINE=$2; shift 2 ;;
+		--machine=*) MACHINE=${1#*=}; shift ;;
+		-u|--user) [ $# -ge 2 ] || die "option $1 needs an argument"; USER_SPEC=$2; shift 2 ;;
+		--user=*) USER_SPEC=${1#*=}; shift ;;
+		-E|--setenv) [ $# -ge 2 ] || die "option $1 needs an argument"; SETENV_LIST="${SETENV_LIST}$2
+"; shift 2 ;;
+		--setenv=*) SETENV_LIST="${SETENV_LIST}${1#*=}
+"; shift ;;
+		--bind) [ $# -ge 2 ] || die "option $1 needs an argument"; append_bind rw "$2"; shift 2 ;;
+		--bind=*) append_bind rw "${1#*=}"; shift ;;
+		--bind-ro) [ $# -ge 2 ] || die "option $1 needs an argument"; append_bind ro "$2"; shift 2 ;;
+		--bind-ro=*) append_bind ro "${1#*=}"; shift ;;
+		--private-network) PRIVATE_NET=1; shift ;;
+		--gui) GUI=1; shift ;;
+		--) shift; CMD_SET=1; break ;;
+		-*) die "unknown option: $1" ;;
+		*) CMD_SET=1; break ;;
+	esac
+done
+
+# Remaining args are the command.
+CMD_ARGS=""
+if [ "$CMD_SET" -eq 1 ]; then
+	for _a in "$@"; do
+		CMD_ARGS="${CMD_ARGS}$_a
+"
+	done
+fi
+
+[ -n "$ROOT" ] || { usage; die "missing -D/--directory"; }
+# Resolve root to an absolute path.
+case "$ROOT" in
+	/*) ;;
+	*) ROOT=$(CDPATH= cd -- "$ROOT" && pwd) ;;
+esac
+[ -d "$ROOT" ] || die "directory not found: $ROOT"
+if [ -z "$MACHINE" ]; then
+	MACHINE=$(basename "$ROOT")
+fi
+
+# Expand --gui using the *caller's* environment (before doas clears it).
+if [ "$GUI" -eq 1 ]; then
+	_rt=$SAVED_GUI_RUNTIME
+	_wd=$SAVED_GUI_WAYLAND
+	_dp=$SAVED_GUI_DISPLAY
+	if [ -n "$_rt" ] && [ -d "$_rt" ]; then
+		append_bind rw "$_rt"
+		SETENV_LIST="${SETENV_LIST}XDG_RUNTIME_DIR=$_rt
+"
+		if [ -n "$_wd" ]; then
+			SETENV_LIST="${SETENV_LIST}WAYLAND_DISPLAY=$_wd
+"
+		fi
+		if [ -S "$_rt/pipewire-0" ] || [ -S "$_rt/pipewire-0-manager" ]; then
+			SETENV_LIST="${SETENV_LIST}PIPEWIRE_RUNTIME_DIR=$_rt
+"
+		fi
+		if [ -S "$_rt/pulse/native" ]; then
+			SETENV_LIST="${SETENV_LIST}PULSE_SERVER=unix:$_rt/pulse/native
+"
+		fi
+		if [ -S "$_rt/bus" ]; then
+			SETENV_LIST="${SETENV_LIST}DBUS_SESSION_BUS_ADDRESS=unix:path=$_rt/bus
+"
+		fi
+	fi
+	if [ -d /tmp/.X11-unix ]; then
+		append_bind rw /tmp/.X11-unix
+	fi
+	if [ -n "$_dp" ]; then
+		SETENV_LIST="${SETENV_LIST}DISPLAY=$_dp
+"
+	fi
+	if [ -d /dev/dri ]; then
+		append_bind rw /dev/dri
+	fi
+fi
+
+# Elevate after GUI env has been folded into BIND_LIST / SETENV_LIST.
+# Persist those lists in a spec file, then re-exec via doas with --stage1-spec?
+# Easier: if not root, write spec, exec doas $self --from-spec SPEC
+SPEC_DIR=${TMPDIR:-/tmp}
+
+if [ "$(id -u)" -ne 0 ]; then
+	_spec=$(mktemp "$SPEC_DIR/vesper-nspawn.XXXXXX") || die "mktemp failed"
+	{
+		printf 'ROOT=%s\n' "$ROOT"
+		printf 'MACHINE=%s\n' "$MACHINE"
+		printf 'BOOT=%s\n' "$BOOT"
+		printf 'PRIVATE_NET=%s\n' "$PRIVATE_NET"
+		printf 'USER_SPEC=%s\n' "$USER_SPEC"
+	} > "$_spec"
+	# store binds / env / cmd as sidecar files so quoting stays simple
+	printf '%s' "$BIND_LIST" > "$_spec.binds"
+	printf '%s' "$SETENV_LIST" > "$_spec.env"
+	printf '%s' "$CMD_ARGS" > "$_spec.cmd"
+	# re-enter as root with the spec; stage 1 root path:
+	if command -v doas >/dev/null 2>&1; then
+		exec doas "$0" --from-spec "$_spec"
+	elif command -v sudo >/dev/null 2>&1; then
+		exec sudo "$0" --from-spec "$_spec"
+	fi
+	die "root required (install doas)"
+fi
+
+# Root path of stage 1 (either we were already root, or --from-spec).
+if [ "${1:-}" = "--from-spec" ]; then
+	_spec=$2
+	# shellcheck disable=SC1090
+	. "$_spec" || die "cannot read $_spec"
+	BIND_FILE=$_spec.binds
+	SETENV_FILE=$_spec.env
+	CMD_FILE=$_spec.cmd
+	# keep spec for stage2
+	FROM_SPEC=$_spec
+else
+	_spec=$(mktemp "$SPEC_DIR/vesper-nspawn.XXXXXX") || die "mktemp failed"
+	{
+		printf 'ROOT=%s\n' "$ROOT"
+		printf 'MACHINE=%s\n' "$MACHINE"
+		printf 'BOOT=%s\n' "$BOOT"
+		printf 'PRIVATE_NET=%s\n' "$PRIVATE_NET"
+		printf 'USER_SPEC=%s\n' "$USER_SPEC"
+	} > "$_spec"
+	printf '%s' "$BIND_LIST" > "$_spec.binds"
+	printf '%s' "$SETENV_LIST" > "$_spec.env"
+	printf '%s' "$CMD_ARGS" > "$_spec.cmd"
+	BIND_FILE=$_spec.binds
+	SETENV_FILE=$_spec.env
+	CMD_FILE=$_spec.cmd
+	FROM_SPEC=$_spec
+fi
+
+# Append stage2 variables into the spec.
+{
+	printf 'BIND_FILE=%s\n' "$BIND_FILE"
+	printf 'SETENV_FILE=%s\n' "$SETENV_FILE"
+	printf 'CMD_FILE=%s\n' "$CMD_FILE"
+	printf 'container=vesper-nspawn\n'
+} >> "$FROM_SPEC"
+
+command -v unshare >/dev/null 2>&1 || die "unshare not found (util-linux)"
+
+UNSHARE_OPTS="--fork --pid --mount --uts --ipc --propagation private"
+# --kill-child is util-linux; ignore if unsupported by retrying without it.
+if [ "$PRIVATE_NET" -eq 1 ]; then
+	UNSHARE_OPTS="$UNSHARE_OPTS --net"
+fi
+
+# shellcheck disable=SC2086
+if unshare --kill-child --help >/dev/null 2>&1; then
+	# exec so we are the unshare parent (useful for stop)
+	# Do not exec if we need to... actually exec is correct.
+	exec unshare --kill-child $UNSHARE_OPTS -- "$0" --stage2 "$FROM_SPEC"
+else
+	exec unshare $UNSHARE_OPTS -- "$0" --stage2 "$FROM_SPEC"
+fi

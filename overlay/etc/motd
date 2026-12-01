@@ -6,7 +6,7 @@
 [38;2;125;211;252m       \      /[0m
 [38;2;125;211;252m        `----'[0m
 
-  VesperOS 2.0.7  —  Alpine-based system
+  VesperOS 3.0.0  —  Alpine-based system
   ------------------------------------
   vesper-ctl info       system information
   vesper-ctl wifi       wireless (nmtui)
@@ -15,4 +15,6 @@
   vesper-ctl settings   settings (desktop)
   vesper-ctl update     system update
   vesper-ctl store      app store
+  vesper-ctl sound      audio diagnostics
+  vesper-ctl container  create / list / start / shell / run / stop
 

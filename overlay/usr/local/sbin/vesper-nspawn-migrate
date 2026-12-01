@@ -1,0 +1,30 @@
+#!/bin/sh
+# Ensure container tools are installed after an in-place update. Offline-safe
+# (tries --no-network first). Does not delete user data or machines.
+set -e
+
+PKGS="util-linux util-linux-misc debootstrap debian-archive-keyring zstd curl wget iproute2"
+
+ensure_packages() {
+	command -v apk >/dev/null 2>&1 || return 0
+	_need=""
+	for _p in $PKGS; do
+		if ! apk info -e "$_p" >/dev/null 2>&1; then
+			_need="$_need $_p"
+		fi
+	done
+	[ -n "$_need" ] || return 0
+	# shellcheck disable=SC2086
+	apk add --no-interactive --no-network $_need >/dev/null 2>&1 \
+		|| apk add --no-interactive $_need >/dev/null 2>&1 \
+		|| true
+	return 0
+}
+
+mkdir -p /var/lib/machines /var/log/vesper-nspawn /run/vesper-nspawn 2>/dev/null || true
+chmod 0755 /var/lib/machines 2>/dev/null || true
+if [ -x /usr/local/bin/vesper-nspawn ]; then
+	chmod 0755 /usr/local/bin/vesper-nspawn /usr/local/bin/vesper-container 2>/dev/null || true
+fi
+ensure_packages
+exit 0

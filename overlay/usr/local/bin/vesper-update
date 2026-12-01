@@ -4,7 +4,7 @@
 # without repartitioning, formatting, or touching user data.
 set -eu
 
-SCRIPT_VERSION="2.0.7"
+SCRIPT_VERSION="3.0.0"
 REPO="${VESPER_UPDATE_REPO:-rawanaljarazi-create/vesper-os}"
 API_URL="https://api.github.com/repos/${REPO}/releases/latest"
 UA="vesper-update/${SCRIPT_VERSION}"
@@ -483,6 +483,10 @@ migrate_to_current() {
 	if [ -x /usr/local/sbin/vesper-sound-migrate ]; then
 		log "ensuring PipeWire audio stack and default volume binds"
 		/usr/local/sbin/vesper-sound-migrate || true
+	fi
+	if [ -x /usr/local/sbin/vesper-nspawn-migrate ]; then
+		log "ensuring container tools (vesper-nspawn)"
+		/usr/local/sbin/vesper-nspawn-migrate || true
 	fi
 }
 

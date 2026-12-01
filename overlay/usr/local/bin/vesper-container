@@ -1,0 +1,613 @@
+#!/bin/sh
+# vesper-container — create and manage machines under /var/lib/machines.
+# Frontend: vesper-ctl container <create|list|start|shell|run|stop|remove>
+set -u
+
+MACHINES=${VESPER_MACHINES:-/var/lib/machines}
+RUNDIR=/run/vesper-nspawn
+NSPAWN=${VESPER_NSPAWN:-/usr/local/bin/vesper-nspawn}
+# Alpine version/repos follow the host when possible.
+ALPINE_BRANCH=${ALPINE_BRANCH:-v3.24}
+
+usage() {
+	cat <<'USAGE'
+vesper-ctl container — containers on VesperOS
+
+  vesper-ctl container create <name> [alpine|debian|ubuntu|arch|fedora]
+  vesper-ctl container list
+  vesper-ctl container start <name>
+  vesper-ctl container shell <name>
+  vesper-ctl container run <name> <app> [args...]
+  vesper-ctl container stop <name>
+  vesper-ctl container remove <name>
+
+Machines live in /var/lib/machines. The host network is shared.
+start boots the guest's own init (OpenRC or systemd). run launches a
+graphical app on the Hyprland desktop (Wayland, X11, PipeWire, /dev/dri).
+USAGE
+}
+
+die() { printf 'vesper-container: %s\n' "$*" >&2; exit 1; }
+log() { printf 'vesper-container: %s\n' "$*"; }
+
+need_root() {
+	if [ "$(id -u)" -eq 0 ]; then
+		return 0
+	fi
+	self=$0
+	case "$self" in
+		/*) ;;
+		*)
+			if command -v "$self" >/dev/null 2>&1; then
+				self=$(command -v "$self")
+			fi
+			case "$self" in
+				/*) ;;
+				*) self=$(CDPATH= cd -- "$(dirname -- "$self")" && pwd)/$(basename -- "$self") ;;
+			esac
+			;;
+	esac
+	if command -v doas >/dev/null 2>&1; then
+		exec doas "$self" "$@"
+	elif command -v sudo >/dev/null 2>&1; then
+		exec sudo "$self" "$@"
+	fi
+	die "root required (install doas)"
+}
+
+valid_name() {
+	case "$1" in
+		''|.*|*/*|*'*'*|*'*'*) return 1 ;;
+	esac
+	printf '%s' "$1" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]*$'
+}
+
+root_of() { printf '%s/%s' "$MACHINES" "$1"; }
+meta_of() { printf '%s/%s/.vesper-machine' "$MACHINES" "$1"; }
+pid_of()  { printf '%s/%s.pid' "$RUNDIR" "$1"; }
+
+write_meta() {
+	# name distro
+	printf 'name=%s\ndistro=%s\ncreated=%s\n' "$1" "$2" "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date)" > "$(meta_of "$1")"
+}
+
+read_meta_distro() {
+	_m=$(meta_of "$1")
+	if [ -f "$_m" ]; then
+		awk -F= '$1=="distro"{print $2; exit}' "$_m"
+	fi
+}
+
+is_running() {
+	_pf=$(pid_of "$1")
+	[ -f "$_pf" ] || return 1
+	_p=$(tr -d ' \t\n' < "$_pf")
+	[ -n "$_p" ] && kill -0 "$_p" 2>/dev/null
+}
+
+container_pid() {
+	_pf=$(pid_of "$1")
+	[ -f "$_pf" ] || return 1
+	tr -d ' \t\n' < "$_pf"
+}
+
+# Host-visible pid of the container's pid 1 (child of unshare --fork).
+init_pid() {
+	_un=$(container_pid "$1") || return 1
+	_ch=""
+	if [ -r "/proc/$_un/task/$_un/children" ]; then
+		_ch=$(awk '{print $1; exit}' "/proc/$_un/task/$_un/children")
+	fi
+	if [ -z "$_ch" ]; then
+		_ch=$(ps -o pid= --ppid "$_un" 2>/dev/null | awk '{print $1; exit}')
+	fi
+	if [ -n "$_ch" ]; then
+		printf '%s\n' "$_ch"
+	else
+		printf '%s\n' "$_un"
+	fi
+}
+
+ensure_user() {
+	# Create a vesper user (uid 1000 if free) so GUI apps can match the host user.
+	_r=$1
+	[ -d "$_r" ] || return 0
+	if [ -x "$_r/usr/sbin/adduser" ] || [ -x "$_r/sbin/adduser" ] || [ -x "$_r/usr/sbin/useradd" ] || [ -x "$_r/usr/bin/useradd" ]; then
+		if ! grep -q '^vesper:' "$_r/etc/passwd" 2>/dev/null; then
+			if grep -q ':1000:' "$_r/etc/passwd" 2>/dev/null; then
+				chroot "$_r" adduser -D -s /bin/sh vesper 2>/dev/null \
+					|| chroot "$_r" useradd -m -s /bin/bash vesper 2>/dev/null || true
+			else
+				chroot "$_r" adduser -D -u 1000 -s /bin/sh vesper 2>/dev/null \
+					|| chroot "$_r" useradd -m -u 1000 -s /bin/bash vesper 2>/dev/null || true
+			fi
+		fi
+	fi
+}
+
+setup_common() {
+	_r=$1
+	_n=$2
+	mkdir -p "$_r/etc"
+	printf '%s\n' "$_n" > "$_r/etc/hostname"
+	if [ -f /etc/resolv.conf ]; then
+		cp /etc/resolv.conf "$_r/etc/resolv.conf" 2>/dev/null || true
+	fi
+}
+
+# A quiet inittab so `container start` on Alpine doesn't spawn host-style gettys.
+alpine_inittab() {
+	_r=$1
+	[ -d "$_r/etc" ] || return 0
+	cat > "$_r/etc/inittab" <<'INIT'
+::sysinit:/sbin/openrc sysinit
+::sysinit:/sbin/openrc boot
+::wait:/sbin/openrc default
+::shutdown:/sbin/openrc shutdown
+INIT
+}
+
+cmd_create() {
+	name=${1:-}
+	distro=${2:-alpine}
+	[ -n "$name" ] || { usage; die "usage: create <name> [alpine|debian|ubuntu|arch|fedora]"; }
+	valid_name "$name" || die "invalid machine name: $name"
+	distro=$(printf '%s' "$distro" | tr '[:upper:]' '[:lower:]')
+	root=$(root_of "$name")
+	if [ -e "$root" ]; then
+		die "machine '$name' already exists ($root)"
+	fi
+	mkdir -p "$MACHINES"
+	case "$distro" in
+		alpine) create_alpine "$root" "$name" ;;
+		debian) create_debian "$root" "$name" debian ;;
+		ubuntu) create_debian "$root" "$name" ubuntu ;;
+		arch) create_arch "$root" "$name" ;;
+		fedora) create_fedora "$root" "$name" ;;
+		*) die "unknown distro '$distro' (alpine, debian, ubuntu, arch, fedora)" ;;
+	esac
+	setup_common "$root" "$name"
+	ensure_user "$root"
+	write_meta "$name" "$distro"
+	log "created $name ($distro) in $root"
+}
+
+create_alpine() {
+	root=$1
+	name=$2
+	command -v apk >/dev/null 2>&1 || die "apk not found (needed to bootstrap Alpine)"
+	mkdir -p "$root/etc/apk"
+	if [ -d /etc/apk/keys ]; then
+		cp -a /etc/apk/keys "$root/etc/apk/"
+	fi
+	if [ -f /etc/apk/repositories ]; then
+		cp /etc/apk/repositories "$root/etc/apk/repositories"
+	else
+		printf 'https://dl-cdn.alpinelinux.org/alpine/%s/main\nhttps://dl-cdn.alpinelinux.org/alpine/%s/community\n' \
+			"$ALPINE_BRANCH" "$ALPINE_BRANCH" > "$root/etc/apk/repositories"
+	fi
+	log "bootstrapping Alpine into $root"
+	apk --root "$root" --initdb --no-interactive add alpine-base openrc busybox apk-tools \
+		|| die "apk --root bootstrap failed (need network?)"
+	alpine_inittab "$root"
+}
+
+create_debian() {
+	root=$1
+	name=$2
+	flavour=$3
+	command -v debootstrap >/dev/null 2>&1 || die "debootstrap is not installed"
+	if [ "$flavour" = ubuntu ]; then
+		suite=${UBUNTU_SUITE:-noble}
+		mirror=${UBUNTU_MIRROR:-http://archive.ubuntu.com/ubuntu}
+		keyring=$(ensure_ubuntu_keyring) || true
+		log "bootstrapping Ubuntu $suite into $root"
+		if [ -n "$keyring" ] && [ -f "$keyring" ]; then
+			debootstrap --variant=minbase --keyring="$keyring" "$suite" "$root" "$mirror" \
+				|| die "debootstrap ubuntu failed"
+		else
+			log "ubuntu keyring not found, trying debootstrap anyway"
+			debootstrap --variant=minbase "$suite" "$root" "$mirror" \
+				|| die "debootstrap ubuntu failed (install a Ubuntu keyring and retry)"
+		fi
+	else
+		suite=${DEBIAN_SUITE:-stable}
+		mirror=${DEBIAN_MIRROR:-http://deb.debian.org/debian}
+		log "bootstrapping Debian $suite into $root"
+		keyring=""
+		if [ -f /usr/share/keyrings/debian-archive-keyring.gpg ]; then
+			keyring=/usr/share/keyrings/debian-archive-keyring.gpg
+		fi
+		if [ -n "$keyring" ]; then
+			debootstrap --variant=minbase --keyring="$keyring" "$suite" "$root" "$mirror" \
+				|| die "debootstrap debian failed"
+		else
+			debootstrap --variant=minbase "$suite" "$root" "$mirror" \
+				|| die "debootstrap debian failed"
+		fi
+	fi
+}
+
+ensure_ubuntu_keyring() {
+	# Alpine does not ship ubuntu-archive-keyring. Fetch the package if needed.
+	for k in /usr/share/keyrings/ubuntu-archive-keyring.gpg \
+		/usr/share/keyrings/ubuntu-archive-removed-keys.gpg \
+		/var/lib/vesper/ubuntu-archive-keyring.gpg; do
+		if [ -f "$k" ]; then
+			printf '%s\n' "$k"
+			return 0
+		fi
+	done
+	command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 || return 1
+	mkdir -p /var/lib/vesper
+	_deb=/var/lib/vesper/ubuntu-keyring.deb
+	# A current all-arch keyring package; fall back silently if the URL moves.
+	_url="https://archive.ubuntu.com/ubuntu/pool/main/u/ubuntu-keyring/ubuntu-keyring_2023.11.28.1_all.deb"
+	if command -v curl >/dev/null 2>&1; then
+		curl -fsSL --retry 2 -o "$_deb" "$_url" 2>/dev/null || return 1
+	else
+		wget -q -O "$_deb" "$_url" 2>/dev/null || return 1
+	fi
+	if command -v dpkg-deb >/dev/null 2>&1; then
+		_tmp=$(mktemp -d) || return 1
+		dpkg-deb -x "$_deb" "$_tmp" 2>/dev/null || { rm -rf "$_tmp"; return 1; }
+		if [ -f "$_tmp/usr/share/keyrings/ubuntu-archive-keyring.gpg" ]; then
+			cp "$_tmp/usr/share/keyrings/ubuntu-archive-keyring.gpg" /var/lib/vesper/ubuntu-archive-keyring.gpg
+			rm -rf "$_tmp"
+			printf '%s\n' /var/lib/vesper/ubuntu-archive-keyring.gpg
+			return 0
+		fi
+		rm -rf "$_tmp"
+	fi
+	return 1
+}
+
+_fetch() {
+	_url=$1
+	_out=$2
+	if command -v curl >/dev/null 2>&1; then
+		curl -fL --retry 3 --retry-delay 1 -o "$_out" "$_url"
+	elif command -v wget >/dev/null 2>&1; then
+		wget -O "$_out" "$_url"
+	else
+		die "curl or wget required to download $_url"
+	fi
+}
+
+create_arch() {
+	root=$1
+	name=$2
+	command -v tar >/dev/null 2>&1 || die "tar not found"
+	mkdir -p "$root"
+	_work=$(mktemp -d /tmp/vesper-arch.XXXXXX) || die "mktemp failed"
+	# official bootstrap tarball (root.x86_64/ prefix)
+	_base="https://geo.mirror.pkgbuild.com/iso/latest"
+	_file="archlinux-bootstrap-x86_64.tar.zst"
+	# fallback mirrors
+	if ! _fetch "$_base/$_file" "$_work/$_file"; then
+		_base="https://mirror.rackspace.com/archlinux/iso/latest"
+		_fetch "$_base/$_file" "$_work/$_file" || { rm -rf "$_work"; die "failed to download Arch bootstrap tarball"; }
+	fi
+	log "unpacking Arch bootstrap"
+	if command -v zstd >/dev/null 2>&1; then
+		zstd -d -c "$_work/$_file" | tar -C "$_work" -xf - || { rm -rf "$_work"; die "arch tarball extract failed"; }
+	else
+		tar -C "$_work" --zstd -xf "$_work/$_file" || { rm -rf "$_work"; die "arch tarball extract failed (need zstd)"; }
+	fi
+	_src=""
+	if [ -d "$_work/root.x86_64" ]; then
+		_src=$_work/root.x86_64
+	else
+		# sometimes a single top dir
+		_src=$(find "$_work" -mindepth 1 -maxdepth 1 -type d ! -name 'lost+found' | head -n1)
+	fi
+	[ -n "$_src" ] && [ -d "$_src" ] || { rm -rf "$_work"; die "unexpected Arch tarball layout"; }
+	# copy contents into the machine dir
+	tar -C "$_src" -cf - . | tar -C "$root" -xf -
+	rm -rf "$_work"
+	# pacstrap-like: uncomment a mirror if all are commented
+	if [ -f "$root/etc/pacman.d/mirrorlist" ]; then
+		if ! grep -qE '^Server' "$root/etc/pacman.d/mirrorlist"; then
+			sed -i 's/^#Server/Server/' "$root/etc/pacman.d/mirrorlist" 2>/dev/null || true
+		fi
+	fi
+}
+
+create_fedora() {
+	root=$1
+	name=$2
+	command -v tar >/dev/null 2>&1 || die "tar not found"
+	mkdir -p "$root"
+	_work=$(mktemp -d /tmp/vesper-fedora.XXXXXX) || die "mktemp failed"
+	# Discover the latest Container-Base-Generic image on a current release.
+	_img=""
+	_rel=""
+	# Prefer a recent Fedora; walk downward if a release is missing.
+	for _rel in 43 42 41 44 45 40; do
+		_idx="https://download.fedoraproject.org/pub/fedora/linux/releases/${_rel}/Container/x86_64/images/"
+		_page=$_work/index.html
+		if _fetch "$_idx" "$_page" 2>/dev/null; then
+			_img=$(grep -oE 'Fedora-Container-Base-Generic-[^"<> ]+\.(tar\.xz|tar\.zst|tar\.gz)' "$_page" | head -n1)
+			if [ -n "$_img" ]; then
+				_url="${_idx}${_img}"
+				break
+			fi
+		fi
+	done
+	[ -n "${_url:-}" ] || { rm -rf "$_work"; die "could not find a Fedora container base image"; }
+	log "downloading $_img"
+	_fetch "$_url" "$_work/image.tar.xz" || { rm -rf "$_work"; die "Fedora image download failed"; }
+	log "unpacking Fedora container image"
+	mkdir -p "$_work/img"
+	# The official Container-Base tarball is a docker/oci layout (manifest + layers).
+	_tar=$_work/image.tar.xz
+	if ! tar -C "$_work/img" -xf "$_tar" 2>/dev/null; then
+		if command -v xz >/dev/null 2>&1; then
+			xz -d -c "$_tar" | tar -C "$_work/img" -xf - || { rm -rf "$_work"; die "fedora image extract failed"; }
+		else
+			rm -rf "$_work"
+			die "fedora image extract failed"
+		fi
+	fi
+	# If this already looks like a rootfs, use it.
+	if [ -d "$_work/img/etc" ] && [ -d "$_work/img/usr" -o -d "$_work/img/bin" ]; then
+		tar -C "$_work/img" -cf - . | tar -C "$root" -xf -
+		rm -rf "$_work"
+		return 0
+	fi
+	# Docker save / Fedora image layout: layer tarballs.
+	_layers=""
+	if [ -f "$_work/img/manifest.json" ]; then
+		# layers listed as "<id>/layer.tar"
+		_layers=$(tr ',[]"' '\n' < "$_work/img/manifest.json" | grep -E 'layer\.tar|sha256:' || true)
+	fi
+	# Extract every layer.tar in order (overlay style).
+	_found=0
+	# Prefer manifest order via a simple python/awk-free walk: extract all layer.tar
+	for _l in "$_work/img"/*/layer.tar "$_work/img"/[0-9a-f]* "$_work/img"/*.tar; do
+		[ -e "$_l" ] || continue
+		if [ -f "$_l" ]; then
+			case "$_l" in
+				*manifest*|*repositories*) continue ;;
+			esac
+			tar -C "$root" -xf "$_l" 2>/dev/null && _found=1
+		fi
+	done
+	if [ "$_found" -eq 0 ]; then
+		# Some Fedora images wrap a rootfs.tar
+		_rf=$(find "$_work/img" -name 'rootfs.tar*' -o -name 'layer.tar' | head -n1)
+		if [ -n "$_rf" ]; then
+			tar -C "$root" -xf "$_rf" && _found=1
+		fi
+	fi
+	[ "$_found" -eq 1 ] && [ -d "$root/etc" ] || { rm -rf "$_work" "$root"; die "unrecognized Fedora image layout"; }
+	rm -rf "$_work"
+}
+
+cmd_list() {
+	mkdir -p "$MACHINES"
+	printf '%-16s %-10s %-10s %s\n' NAME DISTRO STATE PATH
+	if [ ! -d "$MACHINES" ]; then
+		return 0
+	fi
+	for _d in "$MACHINES"/*; do
+		[ -d "$_d" ] || continue
+		_n=$(basename "$_d")
+		[ "$_n" = lost+found ] && continue
+		_dist=$(read_meta_distro "$_n")
+		[ -n "$_dist" ] || _dist="-"
+		_st=stopped
+		is_running "$_n" && _st=running
+		printf '%-16s %-10s %-10s %s\n' "$_n" "$_dist" "$_st" "$_d"
+	done
+}
+
+cmd_start() {
+	name=${1:-}
+	[ -n "$name" ] || die "usage: start <name>"
+	valid_name "$name" || die "invalid machine name: $name"
+	root=$(root_of "$name")
+	[ -d "$root" ] || die "no such machine: $name"
+	if is_running "$name"; then
+		log "machine $name is already running"
+		return 0
+	fi
+	mkdir -p "$RUNDIR" /var/log/vesper-nspawn
+	_log=/var/log/vesper-nspawn/$name.log
+	log "starting $name (guest init)"
+	# Background the runtime; $! stays valid because vesper-nspawn execs unshare.
+	nohup "$NSPAWN" -D "$root" -M "$name" --boot </dev/null >>"$_log" 2>&1 &
+	_pid=$!
+	printf '%s\n' "$_pid" > "$(pid_of "$name")"
+	# Give init a moment; do not fail the start if it is still coming up.
+	sleep 0.4
+	if ! kill -0 "$_pid" 2>/dev/null; then
+		rm -f "$(pid_of "$name")"
+		die "machine $name exited immediately (see $_log)"
+	fi
+	log "started $name (pid $_pid)"
+}
+
+cmd_stop() {
+	name=${1:-}
+	[ -n "$name" ] || die "usage: stop <name>"
+	valid_name "$name" || die "invalid machine name: $name"
+	if ! is_running "$name"; then
+		log "machine $name is not running"
+		rm -f "$(pid_of "$name")"
+		return 0
+	fi
+	_un=$(container_pid "$name")
+	_init=$(init_pid "$name")
+	log "stopping $name"
+	# Prefer signalling the container's pid 1, then the unshare parent.
+	if [ -n "$_init" ] && [ "$_init" != "$_un" ]; then
+		kill -TERM "$_init" 2>/dev/null || true
+	fi
+	kill -TERM "$_un" 2>/dev/null || true
+	_i=0
+	while [ "$_i" -lt 40 ]; do
+		kill -0 "$_un" 2>/dev/null || break
+		_i=$((_i + 1))
+		sleep 0.15
+	done
+	if kill -0 "$_un" 2>/dev/null; then
+		kill -KILL "$_un" "$_init" 2>/dev/null || true
+	fi
+	rm -f "$(pid_of "$name")"
+	log "stopped $name"
+}
+
+cmd_shell() {
+	name=${1:-}
+	[ -n "$name" ] || die "usage: shell <name>"
+	valid_name "$name" || die "invalid machine name: $name"
+	root=$(root_of "$name")
+	[ -d "$root" ] || die "no such machine: $name"
+	_sh=/bin/sh
+	[ -x "$root/bin/bash" ] && _sh=/bin/bash
+	[ -x "$root/bin/ash" ] && _sh=/bin/ash
+	if is_running "$name"; then
+		_init=$(init_pid "$name")
+		[ -n "$_init" ] || die "could not find pid 1 for $name"
+		command -v nsenter >/dev/null 2>&1 || die "nsenter not found"
+		# Join the running machine (shared host network already).
+		exec nsenter -t "$_init" -m -u -i -p --root="/proc/$_init/root" --wd=/ "$_sh" -l
+	fi
+	exec "$NSPAWN" -D "$root" -M "$name" "$_sh" -l
+}
+
+cmd_run() {
+	name=${1:-}
+	shift 2>/dev/null || true
+	# Host env may have been forwarded after elevation:
+	HOST_UID=""
+	HOST_RUNTIME=""
+	HOST_WAYLAND=""
+	HOST_DISPLAY=""
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--host-uid) HOST_UID=$2; shift 2 ;;
+			--host-runtime) HOST_RUNTIME=$2; shift 2 ;;
+			--host-wayland) HOST_WAYLAND=$2; shift 2 ;;
+			--host-display) HOST_DISPLAY=$2; shift 2 ;;
+			--) shift; break ;;
+			-*) shift ;; # ignore unknown flags
+			*) break ;;
+		esac
+	done
+	[ -n "$name" ] || die "usage: run <name> <app> [args...]"
+	valid_name "$name" || die "invalid machine name: $name"
+	root=$(root_of "$name")
+	[ -d "$root" ] || die "no such machine: $name"
+	[ $# -gt 0 ] || die "usage: run <name> <app> [args...]"
+	# GUI binds
+	_binds=""
+	_envs=""
+	_rt=${HOST_RUNTIME:-${XDG_RUNTIME_DIR:-}}
+	_wd=${HOST_WAYLAND:-${WAYLAND_DISPLAY:-}}
+	_dp=${HOST_DISPLAY:-${DISPLAY:-}}
+	if [ -n "$_rt" ] && [ -d "$_rt" ]; then
+		_binds="$_binds --bind $_rt"
+		_envs="$_envs -E XDG_RUNTIME_DIR=$_rt"
+		[ -n "$_wd" ] && _envs="$_envs -E WAYLAND_DISPLAY=$_wd"
+		[ -S "$_rt/pipewire-0" ] && _envs="$_envs -E PIPEWIRE_RUNTIME_DIR=$_rt"
+		[ -S "$_rt/pulse/native" ] && _envs="$_envs -E PULSE_SERVER=unix:$_rt/pulse/native"
+		[ -S "$_rt/bus" ] && _envs="$_envs -E DBUS_SESSION_BUS_ADDRESS=unix:path=$_rt/bus"
+	fi
+	[ -d /tmp/.X11-unix ] && _binds="$_binds --bind /tmp/.X11-unix"
+	[ -n "$_dp" ] && _envs="$_envs -E DISPLAY=$_dp"
+	[ -d /dev/dri ] && _binds="$_binds --bind /dev/dri"
+	_user=""
+	if [ -n "$HOST_UID" ] && grep -q ":$HOST_UID:" "$root/etc/passwd" 2>/dev/null; then
+		_user=$(awk -F: -v u="$HOST_UID" '$3==u{print $1; exit}' "$root/etc/passwd")
+	elif grep -q '^vesper:' "$root/etc/passwd" 2>/dev/null; then
+		_user=vesper
+	fi
+	# shellcheck disable=SC2086
+	if [ -n "$_user" ]; then
+		exec "$NSPAWN" -D "$root" -M "$name" -u "$_user" $_binds $_envs "$@"
+	fi
+	exec "$NSPAWN" -D "$root" -M "$name" $_binds $_envs "$@"
+}
+
+cmd_remove() {
+	name=${1:-}
+	yes=${2:-}
+	[ -n "$name" ] || die "usage: remove <name>"
+	valid_name "$name" || die "invalid machine name: $name"
+	root=$(root_of "$name")
+	[ -d "$root" ] || die "no such machine: $name"
+	if is_running "$name"; then
+		die "machine $name is running; stop it first"
+	fi
+	if [ "$yes" != "--yes" ] && [ "$yes" != "-y" ]; then
+		if [ -t 0 ]; then
+			printf "Remove container '%s' and its rootfs at %s? [y/N] " "$name" "$root"
+			read -r _ans || _ans=n
+			case "$_ans" in
+				y|Y|yes|YES) ;;
+				*) log "aborted"; return 0 ;;
+			esac
+		else
+			die "refusing to remove '$name' without confirmation (tty required, or pass --yes)"
+		fi
+	fi
+	# Guard: only delete under MACHINES.
+	case "$root" in
+		"$MACHINES"/*) ;;
+		*) die "refusing to delete $root" ;;
+	esac
+	rm -rf "$root"
+	rm -f "$(pid_of "$name")"
+	log "removed $name"
+}
+
+# ---- dispatch ----
+# When invoked by vesper-ctl after capturing GUI env, argv may start with
+# --host-* for `run`. Also support being called as `vesper-container <cmd>`.
+
+# Elevate for everything except list/help. For `run`, stash host GUI env first.
+CMD=${1:-help}
+
+# Forwarded host env must be captured *before* doas (doas clears the environment).
+if [ "$CMD" = run ] && [ "$(id -u)" -ne 0 ]; then
+	name=${2:-}
+	shift 2>/dev/null || true
+	shift 2>/dev/null || true
+	# remaining: app + args
+	_fwd="run ${name:-} --host-uid=$(id -u) --host-runtime=${XDG_RUNTIME_DIR:-} --host-wayland=${WAYLAND_DISPLAY:-} --host-display=${DISPLAY:-} --"
+	# Rebuild and elevate with the forwarded flags.
+	# shellcheck disable=SC2086
+	set -- run "$name" --host-uid "$(id -u)" --host-runtime "${XDG_RUNTIME_DIR:-}" \
+		--host-wayland "${WAYLAND_DISPLAY:-}" --host-display "${DISPLAY:-}" -- "$@"
+	need_root "$@"
+fi
+
+case "$CMD" in
+	help|-h|--help) usage; exit 0 ;;
+	list)
+		# readable without root if the directory allows it
+		cmd_list
+		exit 0
+		;;
+esac
+
+if [ "$(id -u)" -ne 0 ]; then
+	need_root "$@"
+fi
+
+case "$CMD" in
+	create) shift; cmd_create "$@" ;;
+	list) cmd_list ;;
+	start) shift; cmd_start "$@" ;;
+	shell) shift; cmd_shell "$@" ;;
+	run) shift; cmd_run "$@" ;;
+	stop) shift; cmd_stop "$@" ;;
+	remove|rm|delete) shift; cmd_remove "$@" ;;
+	*)
+		printf 'vesper-container: unknown command: %s\n' "$CMD" >&2
+		usage
+		exit 1
+		;;
+esac
