@@ -1,5 +1,5 @@
 #!/bin/sh
-# vesper-ctl — system utility for VesperOS 2.0.4
+# vesper-ctl — system utility for VesperOS 2.0.5
 set -eu
 
 usage() {
@@ -58,7 +58,7 @@ cmd_info() {
 		. /etc/os-release
 		echo "$PRETTY_NAME"
 	else
-		echo "VesperOS 2.0.4 (Alpine-based)"
+		echo "VesperOS 2.0.5 (Alpine-based)"
 	fi
 	echo "Hostname : $(hostname 2>/dev/null || echo vesper)"
 	echo "Kernel   : $(uname -srm)"

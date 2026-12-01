@@ -1,0 +1,6 @@
+#!/bin/sh
+# Apply the Waybar clock hold-open click after an in-place update whose
+# already-running updater did not patch existing ~/.config/waybar files.
+[ -x /usr/local/sbin/vesper-waybar-clock-hold ] || exit 0
+/usr/local/sbin/vesper-waybar-clock-hold >/dev/null 2>&1 || true
+exit 0

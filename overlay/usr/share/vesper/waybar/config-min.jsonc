@@ -13,7 +13,7 @@
   },
   "clock": {
     "format": "{:%a %d %b  %H:%M}",
-    "on-click": "foot -e vesper-ctl info"
+    "on-click": "foot --hold -e vesper-ctl info"
   },
   "cpu": { "format": "cpu {usage}%", "interval": 3 },
   "memory": { "format": "mem {percentage}%", "interval": 3 },

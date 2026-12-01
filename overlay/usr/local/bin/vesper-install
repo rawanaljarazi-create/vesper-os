@@ -3,7 +3,7 @@
 # Copies the live rootfs (not vanilla Alpine) and installs GRUB.
 set -eu
 
-VERSION="2.0.4"
+VERSION="2.0.5"
 YES=0
 DRY=0
 DISK=""
@@ -43,15 +43,52 @@ die() { printf 'vesper-install: %s\n' "$*" >&2; exit 1; }
 log() { printf '==> %s\n' "$*"; }
 need_cmd() { command -v "$1" >/dev/null 2>&1 || die "missing command: $1"; }
 
+# Re-exec via doas/sudo with the exact original argv when not root.
+# --help and a plain --dry-run (no --disk) stay unprivileged.
+# Never reconstruct flags and never inject --yes.
 need_root() {
-	if [ "$(id -u)" -ne 0 ]; then
-		if command -v doas >/dev/null 2>&1; then
-			exec doas "$0" "$@"
-		elif command -v sudo >/dev/null 2>&1; then
-			exec sudo "$0" "$@"
-		fi
-		die "run as root (try: doas vesper-install ...)"
+	if [ "$(id -u)" -eq 0 ]; then
+		return 0
 	fi
+	self=$0
+	case "$self" in
+		/*) ;;
+		*)
+			if command -v "$self" >/dev/null 2>&1; then
+				self=$(command -v "$self")
+			fi
+			case "$self" in
+				/*) ;;
+				*) self=$(CDPATH= cd -- "$(dirname -- "$self")" && pwd)/$(basename -- "$self") ;;
+			esac
+			;;
+	esac
+	if command -v doas >/dev/null 2>&1; then
+		exec doas "$self" "$@"
+	elif command -v sudo >/dev/null 2>&1; then
+		exec sudo "$self" "$@"
+	fi
+	die "run as root (try: doas vesper-install ...)"
+}
+
+elevate_if_needed() {
+	_help=0
+	_dry=0
+	_disk=0
+	for _a in "$@"; do
+		case "$_a" in
+			-h|--help) _help=1 ;;
+			--dry-run) _dry=1 ;;
+			--disk) _disk=1 ;;
+		esac
+	done
+	if [ "$_help" -eq 1 ]; then
+		return 0
+	fi
+	if [ "$_dry" -eq 1 ] && [ "$_disk" -eq 0 ]; then
+		return 0
+	fi
+	need_root "$@"
 }
 
 is_uefi() { [ -d /sys/firmware/efi ]; }
@@ -113,6 +150,9 @@ disk_bytes() {
 }
 
 # --- args ---
+# Elevate first, while "$@" is still the caller's argv.
+elevate_if_needed "$@"
+
 while [ $# -gt 0 ]; do
 	case "$1" in
 		-h|--help) usage; exit 0 ;;
@@ -181,11 +221,8 @@ PLAN
 	exit 0
 fi
 
-# Install path (and --dry-run with --disk) needs root for lsblk/blockdev on some systems;
-# dry-run without a disk already exited.
-if [ "$DRY" -eq 0 ]; then
-	need_root "$0" ${DISK:+--disk "$DISK"} ${YES:+--yes} --hostname "$HOSTNAME_NEW" --timezone "$TIMEZONE" --user "$USERNAME"
-fi
+# Root elevation already happened at startup (except --help and
+# plain --dry-run without --disk). Do not reconstruct or inject flags.
 
 if [ -z "$DISK" ]; then
 	if [ ! -t 0 ]; then

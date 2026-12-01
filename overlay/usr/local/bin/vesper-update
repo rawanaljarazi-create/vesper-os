@@ -4,7 +4,7 @@
 # without repartitioning, formatting, or touching user data.
 set -eu
 
-SCRIPT_VERSION="2.0.4"
+SCRIPT_VERSION="2.0.5"
 REPO="${VESPER_UPDATE_REPO:-rawanaljarazi-create/vesper-os}"
 API_URL="https://api.github.com/repos/${REPO}/releases/latest"
 UA="vesper-update/${SCRIPT_VERSION}"
@@ -471,6 +471,10 @@ migrate_to_current() {
 	if [ -x /usr/local/sbin/vesper-grub-theme ]; then
 		log "installing evening GRUB theme"
 		VESPER_GRUB_VERSION="${_newver:-}" VESPER_GRUB_UUID="${_uuid:-}" 			/usr/local/sbin/vesper-grub-theme apply-if-needed || true
+	fi
+	if [ -x /usr/local/sbin/vesper-waybar-clock-hold ]; then
+		log "updating default Waybar clock click (hold open)"
+		/usr/local/sbin/vesper-waybar-clock-hold || true
 	fi
 }
 

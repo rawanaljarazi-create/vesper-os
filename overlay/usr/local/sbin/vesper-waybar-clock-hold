@@ -1,0 +1,32 @@
+#!/bin/sh
+# Patch the default Waybar clock on-click so `vesper-ctl info` stays open.
+# Only rewrites the exact old default; custom configs are left alone.
+set -e
+
+OLD='foot -e vesper-ctl info'
+NEW='foot --hold -e vesper-ctl info'
+
+patch_file() {
+	_f=$1
+	[ -f "$_f" ] || return 0
+	# Exact default on-click only (JSON double quotes, optional whitespace).
+	if grep -Eq '"on-click"[[:space:]]*:[[:space:]]*"foot -e vesper-ctl info"' "$_f"; then
+		_tmp=$(mktemp) || return 0
+		# shellcheck disable=SC2016
+		sed -e 's/"on-click"[[:space:]]*:[[:space:]]*"foot -e vesper-ctl info"/"on-click": "foot --hold -e vesper-ctl info"/g' "$_f" > "$_tmp"
+		if ! cmp -s "$_tmp" "$_f"; then
+			# Overwrite in place to keep owner/mode.
+			cat "$_tmp" > "$_f"
+		fi
+		rm -f "$_tmp"
+	fi
+	return 0
+}
+
+# Existing users (rsync of an update does not replace /home).
+for _home in /home/* /root; do
+	[ -d "$_home" ] || continue
+	patch_file "$_home/.config/waybar/config.jsonc"
+done
+
+exit 0
