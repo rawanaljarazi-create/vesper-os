@@ -9,7 +9,7 @@ A custom **Alpine Linux** live (and installable) system with a clean, minimal
 
 - Base: Alpine Linux 3.24 (`linux-lts` 6.18)
 - Desktop: Hyprland, Waybar, foot, fuzzel
-- Apps: Firefox, Thunar, PipeWire, NetworkManager (`nmtui` / `nmcli`), BlueZ,
+- Apps: Firefox, PCManFM, PipeWire, NetworkManager (`nmtui` / `nmcli`), BlueZ,
   Settings, System Update, and an App Store (Alpine apk + Flatpak/Flathub)
 - Look: dark slate / cool gray / ice blue (no anime wallpapers or Hyprland splash); evening GRUB boot screen and ASCII logo
 - Default user: `vesper` / `vesper` (root is also `vesper`)
@@ -112,7 +112,7 @@ also get a **settings** button on the waybar. Super+comma opens Settings.
 |-----|--------|
 | Super+Enter / Super+T | Terminal (foot) |
 | Super+Space / Super+D | Launcher (fuzzel) |
-| Super+E | Files (Thunar) |
+| Super+E | Files (PCManFM) |
 | Super+W | Firefox |
 | Super+comma | Settings |
 | Super+L | Lock (swaylock) |

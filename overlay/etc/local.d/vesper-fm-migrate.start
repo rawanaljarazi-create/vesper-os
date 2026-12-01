@@ -1,0 +1,6 @@
+#!/bin/sh
+# Drop leftover XFCE/Thunar packages and switch the default file manager
+# after an in-place update whose already-running updater did not migrate.
+[ -x /usr/local/sbin/vesper-fm-migrate ] || exit 0
+/usr/local/sbin/vesper-fm-migrate >/dev/null 2>&1 || true
+exit 0

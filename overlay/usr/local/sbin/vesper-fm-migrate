@@ -1,0 +1,124 @@
+#!/bin/sh
+# Replace the Thunar/XFCE file-manager stack with PCManFM (GTK3).
+# Offline-safe: never remove Thunar unless pcmanfm is already present
+# (rsynced from the new image, or apk add succeeded). Does not delete
+# user data. Also updates the default Super+E bind only when it still
+# matches the old default, and inode/directory mime defaults that still
+# point at Thunar.
+set -e
+
+OLD_BIND='bind = $mainMod, E, exec, thunar'
+NEW_BIND='bind = $mainMod, E, exec, pcmanfm'
+
+# Tight names only — do not match unrelated packages.
+is_xfce_pkg() {
+	case "$1" in
+		thunar|thunar-*|tumbler|tumbler-*|exo|exo-*|libxfce4*|xfconf|xfconf-*|garcon|garcon-*|xfce4-*)
+			return 0
+			;;
+		*)
+			return 1
+			;;
+	esac
+}
+
+have_pcmanfm() {
+	command -v pcmanfm >/dev/null 2>&1
+}
+
+ensure_pcmanfm() {
+	have_pcmanfm && return 0
+	command -v apk >/dev/null 2>&1 || return 1
+	# Prefer the cache/image; fall back to the network if needed.
+	apk add --no-interactive --no-network pcmanfm >/dev/null 2>&1 \
+		|| apk add --no-interactive pcmanfm >/dev/null 2>&1 \
+		|| true
+	have_pcmanfm
+}
+
+drop_xfce_packages() {
+	command -v apk >/dev/null 2>&1 || return 0
+	_pkgs=""
+	# apk info with no args lists installed package names.
+	_list=$(apk info 2>/dev/null || true)
+	[ -n "$_list" ] || return 0
+	for _p in $_list; do
+		if is_xfce_pkg "$_p"; then
+			_pkgs="$_pkgs $_p"
+		fi
+	done
+	if [ -n "$_pkgs" ]; then
+		# shellcheck disable=SC2086
+		apk del --no-interactive --no-network $_pkgs >/dev/null 2>&1 \
+			|| apk del --no-interactive $_pkgs >/dev/null 2>&1 \
+			|| true
+	fi
+	if [ -f /etc/apk/world ]; then
+		_tmp=$(mktemp) || return 0
+		while IFS= read -r _line || [ -n "$_line" ]; do
+			_name=$_line
+			# world entries are bare names (no version).
+			if is_xfce_pkg "$_name"; then
+				continue
+			fi
+			printf '%s\n' "$_line"
+		done < /etc/apk/world > "$_tmp"
+		if ! grep -qx 'pcmanfm' "$_tmp" 2>/dev/null; then
+			printf '%s\n' 'pcmanfm' >> "$_tmp"
+		fi
+		cat "$_tmp" > /etc/apk/world
+		rm -f "$_tmp"
+	fi
+	# Ensure world records pcmanfm when the package is already on disk.
+	if have_pcmanfm; then
+		apk add --no-interactive --no-network pcmanfm >/dev/null 2>&1 || true
+	fi
+	return 0
+}
+
+patch_hypr_bind() {
+	_f=$1
+	[ -f "$_f" ] || return 0
+	# Exact old default only (optional trailing whitespace).
+	if grep -Eq '^bind = \$mainMod, E, exec, thunar[[:space:]]*$' "$_f"; then
+		_tmp=$(mktemp) || return 0
+		sed -e 's/^bind = \$mainMod, E, exec, thunar[[:space:]]*$/bind = $mainMod, E, exec, pcmanfm/' "$_f" > "$_tmp"
+		if ! cmp -s "$_tmp" "$_f"; then
+			cat "$_tmp" > "$_f"
+		fi
+		rm -f "$_tmp"
+	fi
+	return 0
+}
+
+patch_mimeapps() {
+	_f=$1
+	[ -f "$_f" ] || return 0
+	# Only rewrite Thunar associations; leave any other defaults alone.
+	if grep -q 'thunar\.desktop' "$_f"; then
+		_tmp=$(mktemp) || return 0
+		sed -e 's/thunar\.desktop/pcmanfm.desktop/g' "$_f" > "$_tmp"
+		if ! cmp -s "$_tmp" "$_f"; then
+			cat "$_tmp" > "$_f"
+		fi
+		rm -f "$_tmp"
+	fi
+	return 0
+}
+
+# 1) File manager packages. Never drop Thunar if pcmanfm is unavailable.
+if ensure_pcmanfm; then
+	drop_xfce_packages
+fi
+
+# 2) Existing user configs (rsync of an update does not replace /home).
+for _home in /home/* /root; do
+	[ -d "$_home" ] || continue
+	patch_hypr_bind "$_home/.config/hypr/hyprland.conf"
+	patch_mimeapps "$_home/.config/mimeapps.list"
+done
+
+# System mime default is shipped in the image; leave custom user lists alone
+# unless they still name Thunar (handled above).
+
+exit 0

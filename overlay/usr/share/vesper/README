@@ -1,4 +1,4 @@
-VesperOS 2.0.5 (Alpine-based)
+VesperOS 2.0.6 (Alpine-based)
 ===========================
 
 Alpine Linux 3.24 + Hyprland (Wayland), for everyday desktop use.
@@ -17,7 +17,7 @@ Commands:
 Keyboard:
   Super+Enter   terminal (foot)
   Super+Space   launcher (fuzzel)
-  Super+E       files (Thunar)
+  Super+E       files (PCManFM)
   Super+W       Firefox
   Super+L       lock
   Super+Q       close window

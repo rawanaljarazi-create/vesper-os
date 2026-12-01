@@ -10,7 +10,7 @@ import time
 
 
 def main() -> int:
-    iso = sys.argv[1] if len(sys.argv) > 1 else "/workspace/vesper-os/releases/vesperos-2.0.5-x86_64.iso"
+    iso = sys.argv[1] if len(sys.argv) > 1 else "/workspace/vesper-os/releases/vesperos-2.0.6-x86_64.iso"
     timeout = float(os.environ.get("VESPER_QEMU_TIMEOUT", "240"))
     log_path = sys.argv[2] if len(sys.argv) > 2 else "/workspace/vesper-os/stage/qemu-boot.log"
 
@@ -59,7 +59,7 @@ def main() -> int:
         "vesper-install --help | head -n 20\n"
         "vesper-install --dry-run\n"
         "firefox --version\n"
-        "thunar --version 2>/dev/null | head -n1\n"
+        "command -v pcmanfm; test -x /usr/bin/pcmanfm && echo PCMANFM=ok\n"
         "command -v pipewire; command -v wireplumber; command -v pamixer\n"
         "command -v nmcli; nmcli -v 2>/dev/null | head -n1\n"
         "command -v mako; command -v swaylock; command -v bluetoothctl\n"
@@ -211,9 +211,9 @@ def main() -> int:
     ok = True
     reasons = []
     block = data.split("VESPEROS_VERIFY_BEGIN", 1)[-1] if "VESPEROS_VERIFY_BEGIN" in data else data
-    if "PRETTY_NAME=" not in data or "VesperOS 2.0.5" not in data:
+    if "PRETTY_NAME=" not in data or "VesperOS 2.0.6" not in data:
         ok = False
-        reasons.append("os-release did not report VesperOS 2.0.5")
+        reasons.append("os-release did not report VesperOS 2.0.6")
     if "HYPR_CONF=ok" not in data:
         ok = False
         reasons.append("Hyprland config not confirmed")
@@ -273,9 +273,9 @@ def main() -> int:
     if "Mozilla Firefox" not in block and "Firefox" not in block:
         ok = False
         reasons.append("firefox --version failed")
-    if "thunar" not in block.lower():
+    if "pcmanfm" not in block.lower():
         ok = False
-        reasons.append("thunar not confirmed")
+        reasons.append("pcmanfm not confirmed")
     if "nmcli" not in block:
         ok = False
         reasons.append("nmcli not found")
