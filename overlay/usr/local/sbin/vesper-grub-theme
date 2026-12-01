@@ -1,0 +1,153 @@
+#!/bin/sh
+# Install the VesperOS evening GRUB theme and rewrite grub.cfg,
+# always keeping the existing root UUID. No-op on a live ISO unless
+# VESPER_GRUB_FORCE=1. Used by vesper-install, vesper-update, and a
+# first-boot hook (so an older updater that rsyncs this tree still
+# gets the themed menu after reboot).
+set -e
+
+VER=${VESPER_GRUB_VERSION:-}
+if [ -z "$VER" ] && [ -f /etc/os-release ]; then
+	# shellcheck disable=SC1091
+	. /etc/os-release
+	VER=${VERSION_ID:-}
+fi
+VER=${VER:-2.0.4}
+
+is_live_system() {
+	[ -e /run/vesper-live ] || [ -d /media/vesper-iso/live ] || [ -d /.live ]
+}
+
+install_files() {
+	mkdir -p /boot/grub/themes/vesper
+	if [ -d /usr/share/grub/themes/vesper ]; then
+		cp -a /usr/share/grub/themes/vesper/. /boot/grub/themes/vesper/
+	fi
+}
+
+find_uuid() {
+	_uuid=${VESPER_GRUB_UUID:-}
+	if [ -z "$_uuid" ] && [ -f /etc/fstab ]; then
+		_uuid=$(awk '$1 !~ /^#/ && $2=="/" { print $1; exit }' /etc/fstab)
+		case "$_uuid" in
+			UUID=*) _uuid=${_uuid#UUID=} ;;
+			*) _uuid="" ;;
+		esac
+	fi
+	if [ -z "$_uuid" ] && [ -f /boot/grub/grub.cfg ]; then
+		_uuid=$(sed -n 's/.*root=UUID=\([0-9a-fA-F-]*\).*/\1/p' /boot/grub/grub.cfg | head -n1)
+		if [ -z "$_uuid" ]; then
+			_uuid=$(sed -n 's/.*--fs-uuid --set=root \([0-9a-fA-F-]*\).*/\1/p' /boot/grub/grub.cfg | head -n1)
+		fi
+	fi
+	if [ -z "$_uuid" ] && command -v findmnt >/dev/null 2>&1 && command -v blkid >/dev/null 2>&1; then
+		_src=$(findmnt -n -o SOURCE / 2>/dev/null || true)
+		if [ -n "$_src" ]; then
+			_uuid=$(blkid -s UUID -o value "$_src" 2>/dev/null || true)
+		fi
+	fi
+	printf '%s\n' "$_uuid"
+}
+
+theme_already_applied() {
+	[ -f /boot/grub/grub.cfg ] && grep -q 'themes/vesper' /boot/grub/grub.cfg
+}
+
+write_cfg() {
+	_uuid=$1
+	_ver=$2
+	[ -n "$_uuid" ] || { echo "vesper-grub-theme: missing root UUID" >&2; return 1; }
+	mkdir -p /boot/grub
+	if [ -f /boot/grub/grub.cfg ]; then
+		cp -a /boot/grub/grub.cfg /boot/grub/grub.cfg.vesper-theme.bak
+	fi
+	_ucode=""
+	if [ -f /boot/amd-ucode.img ]; then
+		_ucode="/boot/amd-ucode.img "
+	fi
+	if [ -f /boot/intel-ucode.img ]; then
+		_ucode="${_ucode}/boot/intel-ucode.img "
+	fi
+	# Installed menu: gfxterm + evening theme, text-color fallback.
+	# loglevel=3 quiet boot; timeout stays 4. Root UUID is preserved.
+	cat > /boot/grub/grub.cfg <<GCFG
+# VesperOS $_ver
+set default=0
+set timeout=4
+set timeout_style=menu
+insmod ext2
+insmod gzio
+insmod part_gpt
+insmod part_msdos
+insmod all_video
+insmod gfxterm
+insmod png
+set gfxmode=auto
+search --no-floppy --fs-uuid --set=root $_uuid
+if loadfont unicode ; then
+	true
+elif loadfont /boot/grub/fonts/unicode.pf2 ; then
+	true
+elif loadfont /usr/share/grub/unicode.pf2 ; then
+	true
+fi
+if terminal_output gfxterm ; then
+	set gfxpayload=keep
+	if [ -f /boot/grub/themes/vesper/theme.txt ]; then
+		set theme=/boot/grub/themes/vesper/theme.txt
+		export theme
+	fi
+	if [ -f /boot/grub/themes/vesper/background.png ]; then
+		background_image /boot/grub/themes/vesper/background.png
+	fi
+fi
+set menu_color_normal=light-cyan/black
+set menu_color_highlight=black/light-cyan
+menuentry "VesperOS $_ver" {
+	linux /boot/vmlinuz-lts root=UUID=$_uuid rw quiet loglevel=3 rootfstype=ext4
+	initrd ${_ucode}/boot/initramfs-lts
+}
+menuentry "VesperOS $_ver (verbose)" {
+	linux /boot/vmlinuz-lts root=UUID=$_uuid rw rootfstype=ext4
+	initrd ${_ucode}/boot/initramfs-lts
+}
+menuentry "VesperOS $_ver (safe graphics)" {
+	linux /boot/vmlinuz-lts root=UUID=$_uuid rw quiet loglevel=3 rootfstype=ext4 vesper.safe=1
+	initrd ${_ucode}/boot/initramfs-lts
+}
+GCFG
+}
+
+cmd=${1:-apply-if-needed}
+case "$cmd" in
+	install-files)
+		install_files
+		;;
+	apply)
+		if is_live_system && [ "${VESPER_GRUB_FORCE:-0}" != 1 ]; then
+			install_files
+			exit 0
+		fi
+		install_files
+		_uuid=$(find_uuid)
+		[ -n "$_uuid" ] || { echo "vesper-grub-theme: could not determine root UUID" >&2; exit 1; }
+		write_cfg "$_uuid" "$VER"
+		;;
+	apply-if-needed)
+		if is_live_system && [ "${VESPER_GRUB_FORCE:-0}" != 1 ]; then
+			exit 0
+		fi
+		install_files
+		if theme_already_applied; then
+			exit 0
+		fi
+		_uuid=$(find_uuid)
+		[ -n "$_uuid" ] || exit 0
+		write_cfg "$_uuid" "$VER"
+		;;
+	*)
+		echo "usage: vesper-grub-theme [install-files|apply|apply-if-needed]" >&2
+		exit 2
+		;;
+esac
+exit 0

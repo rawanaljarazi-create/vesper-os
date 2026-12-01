@@ -1,5 +1,5 @@
 #!/bin/sh
-# vesper-ctl — system utility for VesperOS 2.0.3
+# vesper-ctl — system utility for VesperOS 2.0.4
 set -eu
 
 usage() {
@@ -49,12 +49,16 @@ need_root() {
 }
 
 cmd_info() {
+	if [ -r /usr/share/vesper/logo.ansi ]; then
+		cat /usr/share/vesper/logo.ansi
+		echo
+	fi
 	if [ -f /etc/os-release ]; then
 		# shellcheck disable=SC1091
 		. /etc/os-release
 		echo "$PRETTY_NAME"
 	else
-		echo "VesperOS 2.0.3 (Alpine-based)"
+		echo "VesperOS 2.0.4 (Alpine-based)"
 	fi
 	echo "Hostname : $(hostname 2>/dev/null || echo vesper)"
 	echo "Kernel   : $(uname -srm)"
@@ -78,7 +82,12 @@ cmd_info() {
 	fi
 	echo
 	if command -v fastfetch >/dev/null 2>&1; then
-		fastfetch --pipe false 2>/dev/null || fastfetch 2>/dev/null || true
+		# Logo already printed above; use the Vesper preset when present.
+		if [ -f /usr/share/vesper/fastfetch.jsonc ]; then
+			fastfetch --pipe false --config /usr/share/vesper/fastfetch.jsonc --logo none 2>/dev/null 				|| fastfetch --config /usr/share/vesper/fastfetch.jsonc --logo none 2>/dev/null 				|| true
+		else
+			fastfetch --pipe false --logo none 2>/dev/null || fastfetch --logo none 2>/dev/null || true
+		fi
 	else
 		echo "Memory:"; free -h 2>/dev/null || true
 		echo; echo "Disk:"; df -hT / /tmp 2>/dev/null || true

@@ -1,0 +1,6 @@
+#!/bin/sh
+# Apply the evening GRUB theme after an in-place update whose already-running
+# updater wrote a pre-theme grub.cfg. No-op on live ISOs and when already applied.
+[ -x /usr/local/sbin/vesper-grub-theme ] || exit 0
+/usr/local/sbin/vesper-grub-theme apply-if-needed >/dev/null 2>&1 || true
+exit 0

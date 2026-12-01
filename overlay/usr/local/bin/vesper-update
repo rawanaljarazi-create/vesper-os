@@ -4,7 +4,7 @@
 # without repartitioning, formatting, or touching user data.
 set -eu
 
-SCRIPT_VERSION="2.0.3"
+SCRIPT_VERSION="2.0.4"
 REPO="${VESPER_UPDATE_REPO:-rawanaljarazi-create/vesper-os}"
 API_URL="https://api.github.com/repos/${REPO}/releases/latest"
 UA="vesper-update/${SCRIPT_VERSION}"
@@ -412,44 +412,12 @@ update_grub_cfg() {
 	_ver=$1
 	_uuid=$2
 	[ -n "$_uuid" ] || die "could not determine the root filesystem UUID (needed to update GRUB)"
-	mkdir -p /boot/grub
-	if [ -f /boot/grub/grub.cfg ]; then
-		cp -a /boot/grub/grub.cfg /boot/grub/grub.cfg.vesper-update.bak
+	# Copy the evening theme into /boot and rewrite grub.cfg, keeping $_uuid.
+	if [ -x /usr/local/sbin/vesper-grub-theme ]; then
+		VESPER_GRUB_VERSION="$_ver" VESPER_GRUB_UUID="$_uuid" VESPER_GRUB_FORCE=1 			/usr/local/sbin/vesper-grub-theme apply 			|| die "failed to write themed grub.cfg"
+		return 0
 	fi
-	_ucode=""
-	if [ -f /boot/amd-ucode.img ]; then
-		_ucode="/boot/amd-ucode.img "
-	fi
-	if [ -f /boot/intel-ucode.img ]; then
-		_ucode="${_ucode}/boot/intel-ucode.img "
-	fi
-	# Keep the same layout vesper-install writes, with the existing root UUID.
-	cat > /boot/grub/grub.cfg <<GCFG
-# VesperOS $_ver
-set default=0
-set timeout=4
-set timeout_style=menu
-insmod ext2
-insmod gzio
-insmod part_gpt
-insmod part_msdos
-insmod all_video
-set menu_color_normal=light-cyan/black
-set menu_color_highlight=black/light-cyan
-search --no-floppy --fs-uuid --set=root $_uuid
-menuentry "VesperOS $_ver" {
-	linux /boot/vmlinuz-lts root=UUID=$_uuid rw quiet loglevel=3 rootfstype=ext4
-	initrd ${_ucode}/boot/initramfs-lts
-}
-menuentry "VesperOS $_ver (verbose)" {
-	linux /boot/vmlinuz-lts root=UUID=$_uuid rw rootfstype=ext4
-	initrd ${_ucode}/boot/initramfs-lts
-}
-menuentry "VesperOS $_ver (safe graphics)" {
-	linux /boot/vmlinuz-lts root=UUID=$_uuid rw quiet loglevel=3 rootfstype=ext4 vesper.safe=1
-	initrd ${_ucode}/boot/initramfs-lts
-}
-GCFG
+	die "vesper-grub-theme is missing; cannot update GRUB"
 }
 
 merge_runlevels() {
@@ -499,6 +467,10 @@ migrate_to_current() {
 	if [ -x /usr/local/sbin/vesper-flatpak-fix ]; then
 		log "repairing system Flatpak repo and Flathub remote"
 		/usr/local/sbin/vesper-flatpak-fix || true
+	fi
+	if [ -x /usr/local/sbin/vesper-grub-theme ]; then
+		log "installing evening GRUB theme"
+		VESPER_GRUB_VERSION="${_newver:-}" VESPER_GRUB_UUID="${_uuid:-}" 			/usr/local/sbin/vesper-grub-theme apply-if-needed || true
 	fi
 }
 

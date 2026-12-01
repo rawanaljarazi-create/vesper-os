@@ -1,10 +1,18 @@
 
-  VesperOS 2.0.3  —  Alpine-based system
+[38;2;125;211;252m        .---.[0m
+[38;2;125;211;252m       /     '.[0m
+[38;2;125;211;252m      |    *   \     V E S P E R O S[0m
+[38;2;125;211;252m      |        |     ---------------[0m
+[38;2;125;211;252m       \      /[0m
+[38;2;125;211;252m        `----'[0m
+
+  VesperOS 2.0.4  —  Alpine-based system
   ------------------------------------
   vesper-ctl info       system information
   vesper-ctl wifi       wireless (nmtui)
   vesper-ctl desktop    Hyprland status / start
   vesper-ctl install    install VesperOS to disk
-
-  Default login:  vesper / vesper    (root / vesper)
+  vesper-ctl settings   settings (desktop)
+  vesper-ctl update     system update
+  vesper-ctl store      app store
 

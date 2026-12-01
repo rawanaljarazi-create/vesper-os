@@ -1,0 +1,25 @@
+# VesperOS evening GRUB theme — dark slate / ice blue
+desktop-image: "background.png"
+desktop-color: "#0c1117"
+title-text: ""
+message-color: "#d7dee6"
++ boot_menu {
+	left = 18%
+	width = 64%
+	top = 48%
+	height = 38%
+	item_color = "#d7dee6"
+	selected_item_color = "#7dd3fc"
+	item_height = 30
+	item_padding = 8
+	item_spacing = 8
+	item_icon_space = 0
+}
++ label {
+	top = 90%
+	height = 24
+	width = 100%
+	align = "center"
+	color = "#8a96a3"
+	text = "@KEYMAP_SHORT@"
+}

@@ -1,0 +1,32 @@
+{
+    "logo": {
+        "type": "file",
+        "source": "/usr/share/vesper/logo.ascii",
+        "color": {
+            "1": "38;2;125;211;252"
+        },
+        "padding": {
+            "top": 1,
+            "right": 3
+        }
+    },
+    "display": {
+        "separator": "  "
+    },
+    "modules": [
+        "title",
+        "separator",
+        "os",
+        "host",
+        "kernel",
+        "uptime",
+        "packages",
+        "shell",
+        "wm",
+        "terminal",
+        "cpu",
+        "gpu",
+        "memory",
+        "disk"
+    ]
+}

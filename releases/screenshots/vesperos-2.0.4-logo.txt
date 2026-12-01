@@ -1,0 +1,13 @@
+[38;2;125;211;252m        .---.[0m
+[38;2;125;211;252m       /     '.[0m
+[38;2;125;211;252m      |    *   \     V E S P E R O S[0m
+[38;2;125;211;252m      |        |     ---------------[0m
+[38;2;125;211;252m       \      /[0m
+[38;2;125;211;252m        `----'[0m
+
+VesperOS 2.0.4 (Alpine-based)
+Hostname : vesper
+Kernel   : Linux (lts)
+Hyprland : installed
+Session  : tty
+Mode     : live ISO

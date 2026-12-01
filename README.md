@@ -11,7 +11,7 @@ A custom **Alpine Linux** live (and installable) system with a clean, minimal
 - Desktop: Hyprland, Waybar, foot, fuzzel
 - Apps: Firefox, Thunar, PipeWire, NetworkManager (`nmtui` / `nmcli`), BlueZ,
   Settings, System Update, and an App Store (Alpine apk + Flatpak/Flathub)
-- Look: dark slate / cool gray / ice blue (no anime wallpapers or Hyprland splash)
+- Look: dark slate / cool gray / ice blue (no anime wallpapers or Hyprland splash); evening GRUB boot screen and ASCII logo
 - Default user: `vesper` / `vesper` (root is also `vesper`)
 - Hostname: `vesper` — timezone defaults to **Asia/Amman** (configurable during install)
 - Hardware support: `amdgpu` + Mesa, AMD microcode (`/boot/amd-ucode.img`), and Realtek Wi-Fi/BT firmware included out of the box
@@ -35,7 +35,7 @@ A custom **Alpine Linux** live (and installable) system with a clean, minimal
 ![VesperOS App Launcher](releases/screenshots/vesperos-1.0.1-fuzzel.png)
 
 ### Boot Menu (GRUB 2.12)
-![VesperOS GRUB Boot Menu](releases/screenshots/vesperos-grub.png)
+![VesperOS GRUB Boot Menu](releases/screenshots/vesperos-2.0.4-grub.png)
 
 ## Flash the ISO to a USB stick
 
