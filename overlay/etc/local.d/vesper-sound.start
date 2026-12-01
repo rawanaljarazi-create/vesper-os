@@ -1,0 +1,6 @@
+#!/bin/sh
+# Apply the audio migration after an in-place update whose already-running
+# updater did not, and restore or initialise ALSA levels.
+[ -x /usr/local/sbin/vesper-sound-migrate ] || exit 0
+/usr/local/sbin/vesper-sound-migrate >/dev/null 2>&1 || true
+exit 0

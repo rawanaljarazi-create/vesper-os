@@ -3,7 +3,7 @@
 # Copies the live rootfs (not vanilla Alpine) and installs GRUB.
 set -eu
 
-VERSION="2.0.6"
+VERSION="2.0.7"
 YES=0
 DRY=0
 DISK=""
@@ -474,7 +474,7 @@ fi
 if [ "\$USERNAME" != "vesper" ]; then
 	if ! id "\$USERNAME" >/dev/null 2>&1; then
 		adduser -D -s /bin/ash -g "Vesper user" "\$USERNAME"
-		for g in wheel video audio input netdev plugdev floppy cdrom kvm users; do
+		for g in wheel video audio input pipewire netdev plugdev floppy cdrom kvm users; do
 			if getent group "\$g" >/dev/null 2>&1; then
 				adduser "\$USERNAME" "\$g" 2>/dev/null || true
 			fi

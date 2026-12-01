@@ -1,5 +1,5 @@
 #!/bin/sh
-# vesper-ctl — system utility for VesperOS 2.0.6
+# vesper-ctl — system utility for VesperOS 2.0.7
 set -eu
 
 usage() {
@@ -17,6 +17,7 @@ vesper-ctl — VesperOS control
   vesper-ctl settings          open Settings
   vesper-ctl update            open the graphical updater
   vesper-ctl store             open the app store
+  vesper-ctl sound            audio diagnostic (cards, pipewire, groups)
 USAGE
 }
 
@@ -58,7 +59,7 @@ cmd_info() {
 		. /etc/os-release
 		echo "$PRETTY_NAME"
 	else
-		echo "VesperOS 2.0.6 (Alpine-based)"
+		echo "VesperOS 2.0.7 (Alpine-based)"
 	fi
 	echo "Hostname : $(hostname 2>/dev/null || echo vesper)"
 	echo "Kernel   : $(uname -srm)"
@@ -152,9 +153,57 @@ cmd_desktop() {
 	esac
 }
 
+
+cmd_sound() {
+	echo "User     : $(id 2>/dev/null || true)"
+	echo "Groups   : $(id -nG 2>/dev/null || true)"
+	echo "XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-unset}"
+	echo "DBUS_SESSION_BUS_ADDRESS=${DBUS_SESSION_BUS_ADDRESS:-unset}"
+	uid=$(id -u 2>/dev/null || echo "")
+	echo "PipeWire :"
+	if command -v pgrep >/dev/null 2>&1 && [ -n "$uid" ]; then
+		pgrep -a -u "$uid" -x pipewire 2>/dev/null || echo "  pipewire not running"
+		pgrep -a -u "$uid" -x wireplumber 2>/dev/null || echo "  wireplumber not running"
+		pgrep -a -u "$uid" -x pipewire-pulse 2>/dev/null || echo "  pipewire-pulse not running"
+	else
+		pgrep -a pipewire 2>/dev/null || echo "  pipewire not running"
+	fi
+	if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+		if [ -S "$XDG_RUNTIME_DIR/pipewire-0" ]; then
+			echo "Socket   : $XDG_RUNTIME_DIR/pipewire-0 (ok)"
+		else
+			echo "Socket   : $XDG_RUNTIME_DIR/pipewire-0 missing"
+		fi
+	fi
+	echo
+	echo "=== aplay -l ==="
+	if command -v aplay >/dev/null 2>&1; then
+		aplay -l 2>&1 || true
+	else
+		echo "aplay not installed"
+	fi
+	echo
+	echo "=== wpctl status ==="
+	if command -v wpctl >/dev/null 2>&1; then
+		wpctl status 2>&1 || true
+		_def=$(wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)
+		case "$_def" in
+			*hdmi*|*displayport*)
+				echo
+				echo "Note: the default sink looks like HDMI/DisplayPort."
+				echo "If the laptop speakers are silent, pick the Analog/Speaker sink"
+				echo "in pavucontrol (or run: vesper-audio) and try again."
+				;;
+		esac
+	else
+		echo "wpctl not installed"
+	fi
+}
+
 cmd="${1:-help}"
 case "$cmd" in
 	info) cmd_info ;;
+	sound) cmd_sound ;;
 	wifi) shift; cmd_wifi "${1:-}" ;;
 	desktop) shift; cmd_desktop "${1:-status}" ;;
 	install)

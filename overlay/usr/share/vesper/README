@@ -1,4 +1,4 @@
-VesperOS 2.0.6 (Alpine-based)
+VesperOS 2.0.7 (Alpine-based)
 ===========================
 
 Alpine Linux 3.24 + Hyprland (Wayland), for everyday desktop use.
@@ -13,6 +13,7 @@ Commands:
   vesper-ctl desktop start
   vesper-ctl desktop safe
   vesper-ctl install          # or: vesper-install
+  vesper-ctl sound           # audio diagnostics
 
 Keyboard:
   Super+Enter   terminal (foot)

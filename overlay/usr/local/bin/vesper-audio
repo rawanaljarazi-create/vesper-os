@@ -1,0 +1,122 @@
+#!/bin/sh
+# Start PipeWire, WirePlumber and pipewire-pulse once for this user session.
+# Uses a new session (setsid) so the processes outlive the exec-once shell,
+# and waits for the PipeWire socket before starting the session manager.
+# After nodes appear, prefer analog speakers over HDMI (common silence on
+# AMD laptops) and unmute the default sink if it is muted.
+set -u
+
+runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export XDG_RUNTIME_DIR="$runtime"
+mkdir -p "$runtime" 2>/dev/null || true
+chmod 700 "$runtime" 2>/dev/null || true
+
+uid=$(id -u)
+log="${runtime}/vesper-audio.log"
+
+running() {
+	pgrep -u "$uid" -x "$1" >/dev/null 2>&1
+}
+
+start_one() {
+	_cmd=$1
+	command -v "$_cmd" >/dev/null 2>&1 || return 0
+	running "$_cmd" && return 0
+	if command -v setsid >/dev/null 2>&1; then
+		setsid -f "$_cmd" >>"$log" 2>&1 || setsid "$_cmd" >>"$log" 2>&1 &
+	else
+		nohup "$_cmd" >>"$log" 2>&1 &
+	fi
+}
+
+# If the current default is HDMI/DP and an analog/speaker sink exists,
+# switch to analog. Do not override Bluetooth or USB defaults.
+prefer_speakers() {
+	command -v wpctl >/dev/null 2>&1 || return 0
+	_n=0
+	while [ "$_n" -lt 25 ]; do
+		wpctl status 2>/dev/null | grep -q 'Sinks:' && break
+		_n=$((_n + 1))
+		sleep 0.2
+	done
+	_tmp=$(mktemp) || return 0
+	wpctl status 2>/dev/null > "$_tmp" || { rm -f "$_tmp"; return 0; }
+
+	_best=""
+	_def=""
+	_def_hdmi=0
+	_in=0
+	while IFS= read -r _line; do
+		case "$_line" in
+			*Sinks:*) _in=1; continue ;;
+			*Sources:*|*Video*|*Settings*)
+				[ "$_in" -eq 1 ] && break
+				continue
+				;;
+		esac
+		[ "$_in" -eq 1 ] || continue
+		_id=$(printf '%s\n' "$_line" | sed -n 's/^[^0-9]*\([0-9][0-9]*\)\. .*/\1/p')
+		[ -n "$_id" ] || continue
+		_rest=$(printf '%s\n' "$_line" | sed -n 's/^[^0-9]*[0-9][0-9]*\. //p' | tr '[:upper:]' '[:lower:]')
+		_is_def=0
+		case "$_line" in
+			*\**) _is_def=1; _def=$_id ;;
+		esac
+		case "$_rest" in
+			*hdmi*|*displayport*|*iec958*|*spdif*)
+				[ "$_is_def" -eq 1 ] && _def_hdmi=1
+				;;
+			*analog*|*speaker*|*headphone*)
+				case "$_rest" in
+					*hdmi*) ;;
+					*)
+						if [ -z "$_best" ]; then
+							_best=$_id
+						fi
+						case "$_rest" in
+							*speaker*) _best=$_id ;;
+						esac
+						;;
+				esac
+				;;
+		esac
+	done < "$_tmp"
+	rm -f "$_tmp"
+
+	if [ -n "$_best" ] && [ "$_best" != "$_def" ]; then
+		if [ -z "$_def" ] || [ "$_def_hdmi" -eq 1 ]; then
+			wpctl set-default "$_best" >/dev/null 2>&1 || true
+		fi
+	fi
+	# Unmute if the (possibly new) default is muted; do not change volume.
+	_vol=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null || true)
+	case "$_vol" in
+		*MUTED*|*muted*)
+			wpctl set-mute @DEFAULT_AUDIO_SINK@ 0 >/dev/null 2>&1 || true
+			;;
+	esac
+	return 0
+}
+
+if running pipewire && [ -S "$runtime/pipewire-0" ]; then
+	start_one wireplumber
+	start_one pipewire-pulse
+	prefer_speakers
+	exit 0
+fi
+
+start_one pipewire
+
+i=0
+while [ "$i" -lt 50 ]; do
+	if [ -S "$runtime/pipewire-0" ]; then
+		break
+	fi
+	i=$((i + 1))
+	sleep 0.2
+done
+
+start_one wireplumber
+start_one pipewire-pulse
+prefer_speakers
+exit 0

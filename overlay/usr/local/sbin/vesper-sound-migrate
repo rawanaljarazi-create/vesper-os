@@ -1,0 +1,160 @@
+#!/bin/sh
+# Ensure a working PipeWire session audio stack. Offline-safe package
+# adds, group membership for existing users, default Hyprland/Waybar
+# patches only when they still match the old defaults, and a one-time
+# ALSA unmute when no saved state exists. Does not delete user data.
+set -e
+
+PKGS="pipewire pipewire-pulse pipewire-alsa wireplumber wireplumber-logind alsa-utils alsa-ucm-conf pavucontrol linux-firmware-amd"
+
+ensure_packages() {
+	command -v apk >/dev/null 2>&1 || return 0
+	_need=""
+	for _p in $PKGS; do
+		if ! apk info -e "$_p" >/dev/null 2>&1; then
+			_need="$_need $_p"
+		fi
+	done
+	[ -n "$_need" ] || return 0
+	# shellcheck disable=SC2086
+	apk add --no-interactive --no-network $_need >/dev/null 2>&1 \
+		|| apk add --no-interactive $_need >/dev/null 2>&1 \
+		|| true
+	return 0
+}
+
+ensure_groups() {
+	# Live and installed login users should be able to use /dev/snd.
+	for _g in audio video input pipewire; do
+		if ! getent group "$_g" >/dev/null 2>&1; then
+			addgroup -S "$_g" 2>/dev/null || true
+		fi
+	done
+	_users=""
+	if [ -f /etc/passwd ]; then
+		# Human login users: uid 1000-29999, plus the default vesper account.
+		_users=$(awk -F: '$3>=1000 && $3<30000 { print $1 }' /etc/passwd)
+	fi
+	for _u in $_users; do
+		[ -n "$_u" ] || continue
+		id "$_u" >/dev/null 2>&1 || continue
+		for _g in audio video input pipewire; do
+			if getent group "$_g" >/dev/null 2>&1; then
+				adduser "$_u" "$_g" 2>/dev/null || true
+			fi
+		done
+	done
+	return 0
+}
+
+patch_file() {
+	# $1=file $2=old $3=new — exact substring, once, only if old is present
+	# and new is not already there in that form.
+	_f=$1
+	_old=$2
+	_new=$3
+	[ -f "$_f" ] || return 0
+	# grep -F for exact old default
+	if grep -Fq "$_old" "$_f" && ! grep -Fq "$_new" "$_f"; then
+		_tmp=$(mktemp) || return 0
+		# Use python-free POSIX: replace via a here-doc awk is safer for
+		# slashes. sed with a unique delimiter.
+		sed -e "s|$(printf '%s' "$_old" | sed 's/[|&]/\\&/g')|$(printf '%s' "$_new" | sed 's/[|&]/\\&/g')|g" "$_f" > "$_tmp"
+		if ! cmp -s "$_tmp" "$_f"; then
+			cat "$_tmp" > "$_f"
+		fi
+		rm -f "$_tmp"
+	fi
+	return 0
+}
+
+patch_hypr() {
+	_f=$1
+	[ -f "$_f" ] || return 0
+	# Old one-shot launch (all three daemons at once in a dying shell).
+	patch_file "$_f" \
+		"exec-once = sh -c 'command -v pipewire >/dev/null && pipewire & command -v pipewire-pulse >/dev/null && pipewire-pulse & command -v wireplumber >/dev/null && wireplumber &'" \
+		"exec-once = /usr/local/bin/vesper-audio"
+	# Volume keys: old pamixer defaults -> wpctl. Add MicMute only if missing
+	# and the mute bind is (now) the default.
+	patch_file "$_f" \
+		"bindel = , XF86AudioRaiseVolume, exec, pamixer -i 5" \
+		"bindel = , XF86AudioRaiseVolume, exec, wpctl set-volume -l 1.5 @DEFAULT_AUDIO_SINK@ 5%+"
+	patch_file "$_f" \
+		"bindel = , XF86AudioLowerVolume, exec, pamixer -d 5" \
+		"bindel = , XF86AudioLowerVolume, exec, wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"
+	patch_file "$_f" \
+		"bindl  = , XF86AudioMute, exec, pamixer -t" \
+		"bindl  = , XF86AudioMute, exec, wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"
+	if grep -Fq 'bindl  = , XF86AudioMute, exec, wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle' "$_f" \
+		&& ! grep -Fq 'XF86AudioMicMute' "$_f"; then
+		_tmp=$(mktemp) || return 0
+		sed -e '/XF86AudioMute, exec, wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle/a\
+bindl  = , XF86AudioMicMute, exec, wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle' "$_f" > "$_tmp"
+		cat "$_tmp" > "$_f"
+		rm -f "$_tmp"
+	fi
+	return 0
+}
+
+patch_waybar() {
+	_f=$1
+	[ -f "$_f" ] || return 0
+	patch_file "$_f" \
+		'"on-click": "pamixer -t"' \
+		'"on-click": "pavucontrol"'
+	patch_file "$_f" \
+		"\"on-click-right\": \"foot -e sh -c 'echo Volume; pamixer --get-volume-human; exec ash'\"" \
+		'"on-click-right": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"'
+	patch_file "$_f" \
+		'"on-scroll-up": "pamixer -i 5"' \
+		'"on-scroll-up": "wpctl set-volume -l 1.5 @DEFAULT_AUDIO_SINK@ 5%+"'
+	patch_file "$_f" \
+		'"on-scroll-down": "pamixer -d 5"' \
+		'"on-scroll-down": "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"'
+	return 0
+}
+
+unmute_once() {
+	# Only when there is no saved ALSA state, so we do not clobber
+	# a user's later mixer settings.
+	_state=/var/lib/alsa/asound.state
+	if [ -f "$_state" ]; then
+		if command -v alsactl >/dev/null 2>&1; then
+			alsactl restore >/dev/null 2>&1 || true
+		fi
+		return 0
+	fi
+	command -v amixer >/dev/null 2>&1 || return 0
+	# Best-effort: controls that do not exist on this codec are ignored.
+	for _ctl in Master Speaker Headphone PCM Front 'Headphone+LO' 'Speaker+LO'; do
+		amixer -q sset "$_ctl" 70% unmute 2>/dev/null || true
+		amixer -q -c 0 sset "$_ctl" 70% unmute 2>/dev/null || true
+	done
+	if command -v alsactl >/dev/null 2>&1; then
+		mkdir -p /var/lib/alsa 2>/dev/null || true
+		alsactl store >/dev/null 2>&1 || true
+	fi
+	return 0
+}
+
+enable_alsa_service() {
+	if [ -x /etc/init.d/alsa ] && command -v rc-update >/dev/null 2>&1; then
+		rc-update add alsa default >/dev/null 2>&1 || true
+	fi
+	return 0
+}
+
+ensure_packages
+ensure_groups
+enable_alsa_service
+
+# Shipped configs are already updated in the image; patch leftover homes.
+for _home in /home/* /root; do
+	[ -d "$_home" ] || continue
+	patch_hypr "$_home/.config/hypr/hyprland.conf"
+	patch_waybar "$_home/.config/waybar/config.jsonc"
+done
+
+unmute_once
+exit 0
