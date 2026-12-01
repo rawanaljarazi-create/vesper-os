@@ -1,5 +1,5 @@
 #!/bin/sh
-# make-iso.sh — build VesperOS 2.0.2, a bootable Alpine + Hyprland live ISO
+# make-iso.sh — build VesperOS 2.0.3, a bootable Alpine + Hyprland live ISO
 # Usage:
 #   ./scripts/make-iso.sh            # build + QEMU serial smoke test
 #   ./scripts/make-iso.sh build      # build only
@@ -15,7 +15,7 @@ ISOTREE="$STAGE/iso-tree"
 INITRAMFS_DIR="$STAGE/initramfs"
 RELEASES="$REPO/releases"
 OVERLAY="$REPO/overlay"
-ISO="$RELEASES/vesperos-2.0.2-x86_64.iso"
+ISO="$RELEASES/vesperos-2.0.3-x86_64.iso"
 ALPINE_VERSION="${ALPINE_VERSION:-3.24.4}"
 ALPINE_BRANCH="${ALPINE_BRANCH:-v3.24}"
 MINIROOTFS="alpine-minirootfs-${ALPINE_VERSION}-x86_64.tar.gz"
@@ -313,7 +313,7 @@ apply_overlay_and_config() {
 		# Overlay was copied as the build user; system paths must be root-owned
 		chown -R root:root /etc /usr /bin /sbin /opt /boot 2>/dev/null || true
 		chown -R vesper:vesper /home/vesper
-		chmod 755 /usr/local/bin/vesper-ctl /usr/local/bin/vesper-session /usr/local/bin/vesper-update /usr/local/bin/vesper-gui /usr/local/bin/vesper-greeter
+		chmod 755 /usr/local/bin/vesper-ctl /usr/local/bin/vesper-session /usr/local/bin/vesper-update /usr/local/bin/vesper-gui /usr/local/bin/vesper-greeter /usr/local/sbin/vesper-flatpak-fix
 		chmod 440 /etc/sudoers.d/vesper 2>/dev/null || true
 
 		# OpenRC: udev + desktop + network
@@ -328,7 +328,7 @@ apply_overlay_and_config() {
 			[ -x /etc/init.d/$svc ] && rc-update add $svc default 2>/dev/null || true
 		done
 
-		chmod +x /usr/local/bin/vesper-autostart /usr/local/bin/vesper-install /usr/local/bin/vesper-power /usr/local/bin/vesper-ctl /usr/local/bin/vesper-session /usr/local/bin/vesper-waybar /usr/local/bin/vesper-update /usr/local/bin/vesper-gui /usr/local/bin/vesper-greeter /etc/init.d/vesper-live-setup /etc/local.d/vesper-ready.start /etc/acpi/PWRF/00000080 /etc/acpi/handler.sh 2>/dev/null || true
+		chmod +x /usr/local/bin/vesper-autostart /usr/local/bin/vesper-install /usr/local/bin/vesper-power /usr/local/bin/vesper-ctl /usr/local/bin/vesper-session /usr/local/bin/vesper-waybar /usr/local/bin/vesper-update /usr/local/bin/vesper-gui /usr/local/bin/vesper-greeter /usr/local/sbin/vesper-flatpak-fix /etc/init.d/vesper-live-setup /etc/local.d/vesper-ready.start /etc/local.d/vesper-flatpak.start /etc/acpi/PWRF/00000080 /etc/acpi/handler.sh 2>/dev/null || true
 
 		# inittab is provided by the overlay (BusyBox init starts OpenRC).
 		# Safety: greetd owns tty1; autologin vesper on serial for QEMU.
@@ -363,6 +363,14 @@ apply_overlay_and_config() {
 			chown greetd:greetd /var/log/greetd-greeter.log
 		fi
 		chmod 0640 /var/log/greetd-greeter.log
+
+		# flatpak system user home is /var/lib/flatpak — never leave skel there.
+		# Register Flathub in the image (skip appstream during ISO builds).
+		rm -rf /var/lib/flatpak/.config /var/lib/flatpak/.local /var/lib/flatpak/.cache \
+			/var/lib/flatpak/.profile /var/lib/flatpak/.bashrc /var/lib/flatpak/.ashrc
+		if [ -x /usr/local/sbin/vesper-flatpak-fix ]; then
+			VESPER_FLATPAK_NO_APPSTREAM=1 /usr/local/sbin/vesper-flatpak-fix || true
+		fi
 	'
 	restore_setuid_bits
 }
@@ -483,7 +491,7 @@ pack_iso() {
 	$SUDO chmod 644 "$ISOTREE/boot/vmlinuz-lts" "$ISOTREE/boot/initramfs-vesper"
 	$SUDO chown "$USER:$USER" "$ISOTREE/boot/vmlinuz-lts" "$ISOTREE/boot/initramfs-vesper" 2>/dev/null || true
 
-	echo "VesperOS 2.0.2 (Alpine $ALPINE_VERSION)" > "$ISOTREE/vesperos.version"
+	echo "VesperOS 2.0.3 (Alpine $ALPINE_VERSION)" > "$ISOTREE/vesperos.version"
 	cp "$OVERLAY/etc/os-release" "$ISOTREE/vesperos-release"
 
 	# Exclude runtime mountpoints and junk from the squashfs

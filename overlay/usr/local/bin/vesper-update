@@ -4,7 +4,7 @@
 # without repartitioning, formatting, or touching user data.
 set -eu
 
-SCRIPT_VERSION="2.0.2"
+SCRIPT_VERSION="2.0.3"
 REPO="${VESPER_UPDATE_REPO:-rawanaljarazi-create/vesper-os}"
 API_URL="https://api.github.com/repos/${REPO}/releases/latest"
 UA="vesper-update/${SCRIPT_VERSION}"
@@ -28,7 +28,7 @@ vesper-update $SCRIPT_VERSION — update VesperOS without erasing the disk
   vesper-update --check      Show installed vs latest; make no changes
   vesper-update --force      Reinstall even if the version matches
   vesper-update --yes        Skip the confirmation prompt
-  vesper-update --repair     Fix /etc/shadow permissions only (no download)
+  vesper-update --repair     Fix shadow permissions and the Flatpak repo (no download)
   vesper-update --help       This help
 
 User data is preserved: /home, /root, /var, accounts, fstab, hostname,
@@ -36,8 +36,8 @@ network (NetworkManager, iwd, wpa_supplicant, /etc/network), SSH host
 keys, doas.conf, and timezone. Reboot after a successful update.
 
 Run an actual update as root:  doas vesper-update
-To fix lock-screen password checks without a full update:
-  doas vesper-update --repair
+To fix lock-screen password checks and the Flatpak/Flathub repo without a
+full update:  doas vesper-update --repair
 
 Default source: https://github.com/rawanaljarazi-create/vesper-os/releases/latest
 Override the repo (for testing a fork or a prerelease repo):
@@ -496,6 +496,10 @@ migrate_to_current() {
 		fi
 		chmod 0640 /var/log/greetd-greeter.log 2>/dev/null || true
 	fi
+	if [ -x /usr/local/sbin/vesper-flatpak-fix ]; then
+		log "repairing system Flatpak repo and Flathub remote"
+		/usr/local/sbin/vesper-flatpak-fix || true
+	fi
 }
 
 apply_update() {
@@ -692,6 +696,10 @@ if [ "$REPAIR" -eq 1 ]; then
 	need_root "$0" --repair
 	log "repairing /etc/shadow permissions (contents unchanged)"
 	repair_shadow_perms /
+	if [ -x /usr/local/sbin/vesper-flatpak-fix ]; then
+		log "repairing system Flatpak repo and Flathub remote"
+		/usr/local/sbin/vesper-flatpak-fix || true
+	fi
 	exit 0
 fi
 

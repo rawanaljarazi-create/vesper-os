@@ -168,8 +168,9 @@ doas vesper-update
 ```
 
 Or open **System Update** from the launcher (`vesper-gui update`). Reboot
-after a successful update. To fix lock-screen password checks without a
-full update (shadow file permissions only): `doas vesper-update --repair`.
+after a successful update. To fix lock-screen password checks and a broken
+Flatpak/Flathub repo without a full update: `doas vesper-update --repair`
+(or `doas vesper-flatpak-fix`).
 
 ## Layout
 

@@ -354,6 +354,35 @@ def window_store():
                 items.append(("flatpak", appid, f"{name}  ({appid})  [flatpak]"))
         return items
 
+    def appstream_cache_ok():
+        if not os.path.isdir("/var/lib/flatpak/repo/objects"):
+            return False
+        base = "/var/lib/flatpak/appstream"
+        if not os.path.isdir(base):
+            return False
+        for root, _dirs, files in os.walk(base):
+            for f in files:
+                if f.endswith((".xml", ".xml.gz", ".yml", ".yaml")):
+                    return True
+        return False
+
+    def ensure_flatpak_ready():
+        """Repair a broken system repo and refresh Flathub metadata if needed."""
+        errors = []
+        if not has_flatpak:
+            return errors
+        if os.path.isdir("/var/lib/flatpak/repo/objects") and appstream_cache_ok():
+            return errors
+        GLib.idle_add(info.set_text, "Refreshing Flatpak / Flathub metadata…")
+        fix = "/usr/local/sbin/vesper-flatpak-fix"
+        if os.path.isfile(fix):
+            rc, out = run_cmd(admin_cmd([fix]), timeout=180)
+        else:
+            rc, out = run_cmd(admin_cmd(["flatpak", "update", "--appstream"]), timeout=180)
+        if rc != 0:
+            errors.append(out.strip() or "Flatpak metadata refresh failed.")
+        return errors
+
     def do_search(_b=None):
         q = entry.get_text().strip()
         if not q:
@@ -363,18 +392,38 @@ def window_store():
 
         def work():
             items = []
+            errors = []
+            if has_flatpak:
+                errors.extend(ensure_flatpak_ready())
             rc, out = run_cmd(["apk", "search", "-q", q], timeout=60)
+            if rc != 0 and not out.strip():
+                errors.append(f"apk search failed (exit {rc}).")
             for ln in out.splitlines():
                 n = ln.strip()
                 if n:
                     items.append(("apk", n, f"{n}  [apk]"))
             if has_flatpak:
-                _rc, fout = run_cmd(
+                frc, fout = run_cmd(
                     ["flatpak", "search", "--columns=application,name,description", q],
                     timeout=90,
                 )
-                items.extend(parse_flatpak_search(fout))
-            GLib.idle_add(populate, items)
+                fp_items = parse_flatpak_search(fout)
+                items.extend(fp_items)
+                if frc != 0 or (fout.strip() and not fp_items and "error:" in fout.lower()):
+                    errors.append(fout.strip() or f"flatpak search failed (exit {frc}).")
+                elif frc != 0 and not fp_items:
+                    errors.append(fout.strip() or f"flatpak search failed (exit {frc}).")
+
+            def show():
+                populate(items)
+                if errors:
+                    extra = "\n".join(errors)
+                    if items:
+                        info.set_text(info.get_text() + "\n" + extra)
+                    else:
+                        info.set_text(extra)
+
+            GLib.idle_add(show)
 
         threading.Thread(target=work, daemon=True).start()
 

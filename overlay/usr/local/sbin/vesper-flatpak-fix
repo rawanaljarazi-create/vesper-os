@@ -1,0 +1,77 @@
+#!/bin/sh
+# Idempotent repair of the system Flatpak repo and the Flathub remote.
+# Safe to run from vesper-install, vesper-update, --repair, or a boot hook.
+# Does not touch user data in /home.
+set -eu
+
+FLATPAK_DIR=/var/lib/flatpak
+REPO="$FLATPAK_DIR/repo"
+REPOFILE=/etc/flatpak/remotes.d/flathub.flatpakrepo
+FLATHUB_URL=https://dl.flathub.org/repo/flathub.flatpakrepo
+
+log() { printf 'vesper-flatpak-fix: %s\n' "$*"; }
+
+# The flatpak system user's home is this directory. Never leave login-shell
+# skel files (hypr/waybar/foot/fuzzel, .profile) here.
+remove_skel() {
+	[ -d "$FLATPAK_DIR" ] || return 0
+	# Only known skel / dotfile leftovers — do not delete repo, appstream,
+	# exports, or installed runtimes.
+	for p in .config .local .cache .ashrc .bashrc .profile .bash_profile \
+		.zprofile .zshrc .Xdefaults .xinitrc .inputrc .ash_history \
+		Desktop Documents Downloads Music Pictures Public Templates Videos; do
+		if [ -e "$FLATPAK_DIR/$p" ] || [ -L "$FLATPAK_DIR/$p" ]; then
+			rm -rf "$FLATPAK_DIR/$p"
+			log "removed stray $p from $FLATPAK_DIR"
+		fi
+	done
+}
+
+remove_skel
+
+if [ -e "$REPO" ] && [ ! -d "$REPO/objects" ]; then
+	log "removing broken repo (missing $REPO/objects)"
+	rm -rf "$REPO"
+fi
+
+if ! command -v flatpak >/dev/null 2>&1; then
+	log "flatpak is not installed; nothing else to do"
+	exit 0
+fi
+
+mkdir -p "$FLATPAK_DIR"
+
+src=""
+if [ -f "$REPOFILE" ]; then
+	src=$REPOFILE
+else
+	src=$FLATHUB_URL
+fi
+
+# Recreates a missing system installation as a side effect.
+if ! flatpak remote-add --system --if-not-exists flathub "$src" 2>/tmp/vesper-flatpak-fix.err; then
+	# Retry with the URL if the local file was rejected.
+	if [ "$src" != "$FLATHUB_URL" ]; then
+		flatpak remote-add --system --if-not-exists flathub "$FLATHUB_URL" \
+			2>>/tmp/vesper-flatpak-fix.err || true
+	fi
+fi
+rm -f /tmp/vesper-flatpak-fix.err
+
+# Confirm the remote is visible; if the repo is still broken, say so.
+if ! flatpak remotes --system 2>/dev/null | grep -q 'flathub'; then
+	log "warning: Flathub is not yet listed in 'flatpak remotes --system'"
+	# Do not fail the caller (install/update/boot) hard.
+fi
+
+if [ "${VESPER_FLATPAK_NO_APPSTREAM:-}" != "1" ]; then
+	# Cheap "network might be up" check — appstream is best-effort.
+	if [ -s /etc/resolv.conf ] && grep -qE '[^[:space:]]' /etc/resolv.conf; then
+		log "refreshing Flathub appstream metadata"
+		flatpak update --appstream --system >/dev/null 2>&1 || \
+			log "appstream refresh skipped or failed (network?)"
+	fi
+fi
+
+remove_skel
+exit 0

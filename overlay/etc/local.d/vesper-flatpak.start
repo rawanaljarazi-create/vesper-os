@@ -1,0 +1,11 @@
+#!/bin/sh
+# Repair a missing or incomplete system Flatpak repo. No-op when healthy.
+[ -x /usr/local/sbin/vesper-flatpak-fix ] || exit 0
+need=0
+[ -d /var/lib/flatpak/repo/objects ] || need=1
+if [ -e /var/lib/flatpak/.profile ] || [ -d /var/lib/flatpak/.config ]; then
+	need=1
+fi
+[ "$need" -eq 1 ] || exit 0
+/usr/local/sbin/vesper-flatpak-fix || true
+exit 0
