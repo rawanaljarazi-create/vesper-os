@@ -20,16 +20,32 @@ vesper-ctl — VesperOS control
 USAGE
 }
 
+# Re-exec via doas (or sudo) when a subcommand needs root. Caller must pass
+# the full original argument list so nothing is dropped (e.g. need_root "$@").
 need_root() {
-	if [ "$(id -u)" -ne 0 ]; then
-		if command -v doas >/dev/null 2>&1; then
-			exec doas "$0" "$@"
-		elif command -v sudo >/dev/null 2>&1; then
-			exec sudo "$0" "$@"
-		fi
-		echo "vesper-ctl: root required" >&2
-		exit 1
+	if [ "$(id -u)" -eq 0 ]; then
+		return 0
 	fi
+	self=$0
+	case "$self" in
+		/*) ;;
+		*)
+			if command -v "$self" >/dev/null 2>&1; then
+				self=$(command -v "$self")
+			fi
+			case "$self" in
+				/*) ;;
+				*) self=$(CDPATH= cd -- "$(dirname -- "$self")" && pwd)/$(basename -- "$self") ;;
+			esac
+			;;
+	esac
+	if command -v doas >/dev/null 2>&1; then
+		exec doas "$self" "$@"
+	elif command -v sudo >/dev/null 2>&1; then
+		exec sudo "$self" "$@"
+	fi
+	echo "vesper-ctl: root required (install doas)" >&2
+	exit 1
 }
 
 cmd_info() {
@@ -133,6 +149,8 @@ case "$cmd" in
 	wifi) shift; cmd_wifi "${1:-}" ;;
 	desktop) shift; cmd_desktop "${1:-status}" ;;
 	install)
+		# Disk install needs root; info/wifi/desktop/settings stay unprivileged.
+		need_root "$@"
 		shift
 		if [ -x /usr/local/bin/vesper-install ]; then
 			exec /usr/local/bin/vesper-install "$@"
