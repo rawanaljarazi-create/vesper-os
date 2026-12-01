@@ -1,5 +1,5 @@
 #!/bin/sh
-# make-iso.sh — build VesperOS 3.0.0, a bootable Alpine + Hyprland live ISO
+# make-iso.sh — build VesperOS 3.0.1, a bootable Alpine + Hyprland live ISO
 # Usage:
 #   ./scripts/make-iso.sh            # build + QEMU serial smoke test
 #   ./scripts/make-iso.sh build      # build only
@@ -15,7 +15,7 @@ ISOTREE="$STAGE/iso-tree"
 INITRAMFS_DIR="$STAGE/initramfs"
 RELEASES="$REPO/releases"
 OVERLAY="$REPO/overlay"
-ISO="$RELEASES/vesperos-3.0.0-x86_64.iso"
+ISO="$RELEASES/vesperos-3.0.1-x86_64.iso"
 ALPINE_VERSION="${ALPINE_VERSION:-3.24.4}"
 ALPINE_BRANCH="${ALPINE_BRANCH:-v3.24}"
 MINIROOTFS="alpine-minirootfs-${ALPINE_VERSION}-x86_64.tar.gz"
@@ -234,6 +234,11 @@ ENDRESTORE
 		$SUDO chown root:root "$ROOTFS/etc/doas.conf"
 		$SUDO chmod 0600 "$ROOTFS/etc/doas.conf"
 	fi
+	if [ -d "$ROOTFS/etc/doas.d" ]; then
+		$SUDO chown -R root:root "$ROOTFS/etc/doas.d"
+		$SUDO chmod 0750 "$ROOTFS/etc/doas.d"
+		$SUDO find "$ROOTFS/etc/doas.d" -type f -exec chmod 0640 {} +
+	fi
 	restore_shadow_perms
 }
 
@@ -356,6 +361,11 @@ apply_overlay_and_config() {
 		if [ -f /etc/doas.conf ]; then
 			chown root:root /etc/doas.conf
 			chmod 0600 /etc/doas.conf
+		fi
+		if [ -d /etc/doas.d ]; then
+			chown -R root:root /etc/doas.d
+			chmod 0750 /etc/doas.d
+			find /etc/doas.d -type f -exec chmod 0640 {} +
 		fi
 
 		# Greeter compositor log (writable by user greetd)
@@ -496,7 +506,7 @@ pack_iso() {
 	$SUDO chmod 644 "$ISOTREE/boot/vmlinuz-lts" "$ISOTREE/boot/initramfs-vesper"
 	$SUDO chown "$USER:$USER" "$ISOTREE/boot/vmlinuz-lts" "$ISOTREE/boot/initramfs-vesper" 2>/dev/null || true
 
-	echo "VesperOS 3.0.0 (Alpine $ALPINE_VERSION)" > "$ISOTREE/vesperos.version"
+	echo "VesperOS 3.0.1 (Alpine $ALPINE_VERSION)" > "$ISOTREE/vesperos.version"
 	cp "$OVERLAY/etc/os-release" "$ISOTREE/vesperos-release"
 
 	# Exclude runtime mountpoints and junk from the squashfs

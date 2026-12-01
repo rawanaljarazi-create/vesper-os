@@ -5,6 +5,7 @@ set -u
 
 MACHINES=${VESPER_MACHINES:-/var/lib/machines}
 RUNDIR=/run/vesper-nspawn
+LOGDIR=/var/log/vesper/containers
 NSPAWN=${VESPER_NSPAWN:-/usr/local/bin/vesper-nspawn}
 # Alpine version/repos follow the host when possible.
 ALPINE_BRANCH=${ALPINE_BRANCH:-v3.24}
@@ -65,35 +66,76 @@ valid_name() {
 root_of() { printf '%s/%s' "$MACHINES" "$1"; }
 meta_of() { printf '%s/%s/.vesper-machine' "$MACHINES" "$1"; }
 pid_of()  { printf '%s/%s.pid' "$RUNDIR" "$1"; }
+state_of(){ printf '%s/%s.state' "$RUNDIR" "$1"; }
 
-write_meta() {
-	# name distro
-	printf 'name=%s\ndistro=%s\ncreated=%s\n' "$1" "$2" "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date)" > "$(meta_of "$1")"
+ensure_rundir() {
+	# World-readable run dir so `container list` never needs elevation.
+	mkdir -p "$RUNDIR" "$LOGDIR" 2>/dev/null || true
+	chmod 0755 "$RUNDIR" "$LOGDIR" 2>/dev/null || true
 }
 
-read_meta_distro() {
-	_m=$(meta_of "$1")
-	if [ -f "$_m" ]; then
-		awk -F= '$1=="distro"{print $2; exit}' "$_m"
+# A pid is "alive" if /proc/<pid> exists. Do not use kill -0: a regular
+# user gets EPERM on a root-owned process and would see every machine as stopped.
+pid_alive() {
+	[ -n "${1:-}" ] && [ -d "/proc/$1" ]
+}
+
+# /proc/<pid>/root, when readable, should point at the machine rootfs.
+# The unshare *parent* stays in the host mount ns; the child (guest pid 1)
+# is what we compare.
+root_matches() {
+	_pid=$1
+	_want=$2
+	[ -n "$_pid" ] && [ -n "$_want" ] || return 1
+	_got=$(readlink "/proc/$_pid/root" 2>/dev/null) || return 0
+	[ -n "$_got" ] || return 0
+	# readlink may add no trailing slash; tolerate both.
+	[ "$_got" = "$_want" ] || [ "$_got" = "$_want/" ] || [ "$_got/" = "$_want" ]
+}
+
+write_state() {
+	# name pid initpid root kind
+	_n=$1; _p=$2; _i=$3; _r=$4; _k=$5
+	ensure_rundir
+	_sf=$(state_of "$_n")
+	_pf=$(pid_of "$_n")
+	printf 'pid=%s\ninitpid=%s\nroot=%s\nkind=%s\n' "$_p" "$_i" "$_r" "$_k" > "$_sf"
+	printf '%s\n' "$_p" > "$_pf"
+	chmod 0644 "$_sf" "$_pf" 2>/dev/null || true
+}
+
+clear_state() {
+	rm -f "$(pid_of "$1")" "$(state_of "$1")"
+}
+
+# Reads kind/pid/initpid/root from the state file (or pid file alone).
+load_state() {
+	# sets _st_pid _st_init _st_root _st_kind
+	_st_pid=""; _st_init=""; _st_root=""; _st_kind=""
+	_sf=$(state_of "$1")
+	_pf=$(pid_of "$1")
+	if [ -r "$_sf" ]; then
+		_st_pid=$(awk -F= '$1=="pid"{print $2; exit}' "$_sf")
+		_st_init=$(awk -F= '$1=="initpid"{print $2; exit}' "$_sf")
+		_st_root=$(awk -F= '$1=="root"{print $2; exit}' "$_sf")
+		_st_kind=$(awk -F= '$1=="kind"{print $2; exit}' "$_sf")
+	fi
+	if [ -r "$_pf" ]; then
+		_pfpid=$(tr -d ' \t\n' < "$_pf")
+		if [ -z "$_st_pid" ]; then
+			_st_pid=$_pfpid
+		fi
+		# Prefer a live pid from the pid file (nspawn --pid-file is authoritative).
+		if [ -n "$_pfpid" ] && [ -d "/proc/$_pfpid" ]; then
+			_st_pid=$_pfpid
+		fi
+		[ -n "$_st_kind" ] || _st_kind=boot
 	fi
 }
 
-is_running() {
-	_pf=$(pid_of "$1")
-	[ -f "$_pf" ] || return 1
-	_p=$(tr -d ' \t\n' < "$_pf")
-	[ -n "$_p" ] && kill -0 "$_p" 2>/dev/null
-}
-
-container_pid() {
-	_pf=$(pid_of "$1")
-	[ -f "$_pf" ] || return 1
-	tr -d ' \t\n' < "$_pf"
-}
-
 # Host-visible pid of the container's pid 1 (child of unshare --fork).
-init_pid() {
-	_un=$(container_pid "$1") || return 1
+init_pid_of() {
+	_un=$1
 	_ch=""
 	if [ -r "/proc/$_un/task/$_un/children" ]; then
 		_ch=$(awk '{print $1; exit}' "/proc/$_un/task/$_un/children")
@@ -105,6 +147,71 @@ init_pid() {
 		printf '%s\n' "$_ch"
 	else
 		printf '%s\n' "$_un"
+	fi
+}
+
+# kind=boot and the supervisor/init is still alive.
+is_booted() {
+	load_state "$1"
+	[ "${_st_kind:-boot}" = boot ] || return 1
+	_root=$(root_of "$1")
+	if [ -n "$_st_init" ] && pid_alive "$_st_init"; then
+		root_matches "$_st_init" "${_st_root:-$_root}" || return 1
+		return 0
+	fi
+	if [ -n "$_st_pid" ] && pid_alive "$_st_pid"; then
+		# Parent may not have a matching /proc/pid/root (still on the host ns).
+		return 0
+	fi
+	return 1
+}
+
+# A one-off shell/run session is using the rootfs, but it is not booted.
+is_session() {
+	load_state "$1"
+	[ "${_st_kind:-}" = session ] || return 1
+	pid_alive "$_st_pid" || pid_alive "$_st_init"
+}
+
+# Back-compat name: "running" means the guest init is up.
+is_running() { is_booted "$1"; }
+
+container_pid() {
+	load_state "$1"
+	[ -n "$_st_pid" ] || return 1
+	printf '%s\n' "$_st_pid"
+}
+
+init_pid() {
+	load_state "$1" || return 1
+	if [ -n "$_st_init" ] && pid_alive "$_st_init"; then
+		printf '%s\n' "$_st_init"
+		return 0
+	fi
+	_un=${_st_pid:-}
+	[ -n "$_un" ] || return 1
+	init_pid_of "$_un"
+}
+
+machine_state() {
+	if is_booted "$1"; then
+		printf 'running\n'
+	elif is_session "$1"; then
+		printf 'in use\n'
+	else
+		printf 'stopped\n'
+	fi
+}
+
+write_meta() {
+	# name distro
+	printf 'name=%s\ndistro=%s\ncreated=%s\n' "$1" "$2" "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date)" > "$(meta_of "$1")"
+}
+
+read_meta_distro() {
+	_m=$(meta_of "$1")
+	if [ -f "$_m" ]; then
+		awk -F= '$1=="distro"{print $2; exit}' "$_m"
 	fi
 }
 
@@ -385,7 +492,8 @@ create_fedora() {
 }
 
 cmd_list() {
-	mkdir -p "$MACHINES"
+	# Never elevates; rundir and state files are world-readable.
+	mkdir -p "$MACHINES" 2>/dev/null || true
 	printf '%-16s %-10s %-10s %s\n' NAME DISTRO STATE PATH
 	if [ ! -d "$MACHINES" ]; then
 		return 0
@@ -396,8 +504,7 @@ cmd_list() {
 		[ "$_n" = lost+found ] && continue
 		_dist=$(read_meta_distro "$_n")
 		[ -n "$_dist" ] || _dist="-"
-		_st=stopped
-		is_running "$_n" && _st=running
+		_st=$(machine_state "$_n")
 		printf '%-16s %-10s %-10s %s\n' "$_n" "$_dist" "$_st" "$_d"
 	done
 }
@@ -408,23 +515,55 @@ cmd_start() {
 	valid_name "$name" || die "invalid machine name: $name"
 	root=$(root_of "$name")
 	[ -d "$root" ] || die "no such machine: $name"
-	if is_running "$name"; then
+	if is_booted "$name"; then
 		log "machine $name is already running"
 		return 0
 	fi
-	mkdir -p "$RUNDIR" /var/log/vesper-nspawn
-	_log=/var/log/vesper-nspawn/$name.log
-	log "starting $name (guest init)"
-	# Background the runtime; $! stays valid because vesper-nspawn execs unshare.
-	nohup "$NSPAWN" -D "$root" -M "$name" --boot </dev/null >>"$_log" 2>&1 &
-	_pid=$!
-	printf '%s\n' "$_pid" > "$(pid_of "$name")"
-	# Give init a moment; do not fail the start if it is still coming up.
-	sleep 0.4
-	if ! kill -0 "$_pid" 2>/dev/null; then
-		rm -f "$(pid_of "$name")"
-		die "machine $name exited immediately (see $_log)"
+	if is_session "$name"; then
+		die "machine $name is in use (temporary session); exit the shell first"
 	fi
+	# Drop stale state from a previous run that already exited.
+	clear_state "$name"
+	ensure_rundir
+	_log=$LOGDIR/$name.log
+	_pf=$(pid_of "$name")
+	log "starting $name (guest init)"
+	# Launch in a new session so this shell exiting does not hang up the guest.
+	# --pid-file is written by vesper-nspawn immediately before exec unshare,
+	# so we record the real supervisor pid rather than a wrapper/doas pid.
+	if command -v setsid >/dev/null 2>&1 && setsid -f true >/dev/null 2>&1; then
+		setsid -f "$NSPAWN" -D "$root" -M "$name" --boot --pid-file "$_pf" </dev/null >>"$_log" 2>&1
+	else
+		nohup "$NSPAWN" -D "$root" -M "$name" --boot --pid-file "$_pf" </dev/null >>"$_log" 2>&1 &
+	fi
+	chmod 0644 "$_log" "$_pf" 2>/dev/null || true
+	# Wait ~2s for init to come up (or die).
+	_i=0
+	_pid=""
+	while [ "$_i" -lt 20 ]; do
+		sleep 0.1
+		_i=$((_i + 1))
+		if [ -r "$_pf" ]; then
+			_pid=$(tr -d ' \t\n' < "$_pf")
+		fi
+		if [ -n "$_pid" ] && ! pid_alive "$_pid"; then
+			break
+		fi
+	done
+	if [ -z "$_pid" ] || ! pid_alive "$_pid"; then
+		clear_state "$name"
+		printf 'machine %s failed to start. Last log lines:\n' "$name" >&2
+		tail -n 40 "$_log" 2>/dev/null >&2 || true
+		die "machine $name exited during start (see $_log)"
+	fi
+	_init=$(init_pid_of "$_pid")
+	if [ -n "$_init" ] && [ "$_init" != "$_pid" ] && ! pid_alive "$_init"; then
+		clear_state "$name"
+		printf 'machine %s init died during start. Last log lines:\n' "$name" >&2
+		tail -n 40 "$_log" 2>/dev/null >&2 || true
+		die "machine $name init exited during start (see $_log)"
+	fi
+	write_state "$name" "$_pid" "$_init" "$root" boot
 	log "started $name (pid $_pid)"
 }
 
@@ -432,9 +571,9 @@ cmd_stop() {
 	name=${1:-}
 	[ -n "$name" ] || die "usage: stop <name>"
 	valid_name "$name" || die "invalid machine name: $name"
-	if ! is_running "$name"; then
+	if ! is_booted "$name" && ! is_session "$name"; then
 		log "machine $name is not running"
-		rm -f "$(pid_of "$name")"
+		clear_state "$name"
 		return 0
 	fi
 	_un=$(container_pid "$name")
@@ -444,17 +583,19 @@ cmd_stop() {
 	if [ -n "$_init" ] && [ "$_init" != "$_un" ]; then
 		kill -TERM "$_init" 2>/dev/null || true
 	fi
-	kill -TERM "$_un" 2>/dev/null || true
+	[ -n "$_un" ] && kill -TERM "$_un" 2>/dev/null || true
 	_i=0
 	while [ "$_i" -lt 40 ]; do
-		kill -0 "$_un" 2>/dev/null || break
+		if [ -z "$_un" ] || ! pid_alive "$_un"; then
+			break
+		fi
 		_i=$((_i + 1))
 		sleep 0.15
 	done
-	if kill -0 "$_un" 2>/dev/null; then
-		kill -KILL "$_un" "$_init" 2>/dev/null || true
+	if [ -n "$_un" ] && pid_alive "$_un"; then
+		kill -KILL "$_un" ${_init:+"$_init"} 2>/dev/null || true
 	fi
-	rm -f "$(pid_of "$name")"
+	clear_state "$name"
 	log "stopped $name"
 }
 
@@ -467,14 +608,20 @@ cmd_shell() {
 	_sh=/bin/sh
 	[ -x "$root/bin/bash" ] && _sh=/bin/bash
 	[ -x "$root/bin/ash" ] && _sh=/bin/ash
-	if is_running "$name"; then
+	if is_booted "$name"; then
 		_init=$(init_pid "$name")
 		[ -n "$_init" ] || die "could not find pid 1 for $name"
 		command -v nsenter >/dev/null 2>&1 || die "nsenter not found"
 		# Join the running machine (shared host network already).
 		exec nsenter -t "$_init" -m -u -i -p --root="/proc/$_init/root" --wd=/ "$_sh" -l
 	fi
-	exec "$NSPAWN" -D "$root" -M "$name" "$_sh" -l
+	# One-off session: mark "in use" so list is accurate while the user is inside.
+	printf 'temporary session (machine not booted)\n' >&2
+	ensure_rundir
+	_pf=$(pid_of "$name")
+	write_state "$name" "" "" "$root" session
+	# nspawn writes the unshare pid just before exec; load_state merges it.
+	exec "$NSPAWN" -D "$root" -M "$name" --pid-file "$_pf" "$_sh" -l
 }
 
 cmd_run() {
@@ -538,8 +685,11 @@ cmd_remove() {
 	valid_name "$name" || die "invalid machine name: $name"
 	root=$(root_of "$name")
 	[ -d "$root" ] || die "no such machine: $name"
-	if is_running "$name"; then
+	if is_booted "$name"; then
 		die "machine $name is running; stop it first"
+	fi
+	if is_session "$name"; then
+		die "machine $name is in use (temporary session); exit the shell first"
 	fi
 	if [ "$yes" != "--yes" ] && [ "$yes" != "-y" ]; then
 		if [ -t 0 ]; then
@@ -559,7 +709,7 @@ cmd_remove() {
 		*) die "refusing to delete $root" ;;
 	esac
 	rm -rf "$root"
-	rm -f "$(pid_of "$name")"
+	clear_state "$name"
 	log "removed $name"
 }
 

@@ -152,9 +152,13 @@ vesper-ctl container remove mybox           # asks for confirmation
 
 `create` bootstraps Alpine with `apk --root`, Debian/Ubuntu with `debootstrap`,
 and Arch/Fedora from official rootfs / container images. `start` runs the
-guest init (`/sbin/init` or systemd inside the machine). `run` bind-mounts the
+guest init (`/sbin/init` or systemd inside the machine). `list` is readable
+without a password and shows `running`, `in use` (a one-off shell on a stopped
+machine), or `stopped`. `run` bind-mounts the
 Wayland socket, `XDG_RUNTIME_DIR`, PipeWire/Pulse sockets, `/dev/dri`, and
-`/tmp/.X11-unix` so apps appear on the desktop with sound.
+`/tmp/.X11-unix` so apps appear on the desktop with sound. Container commands
+are passwordless for `wheel`; other `doas` commands cache the password for a
+few minutes (`persist`).
 
 **Limits:** systemd can run *inside* a guest (cgroup2 is mounted and
 `container=vesper-nspawn` is set) even though the host does not use systemd.

@@ -11,7 +11,7 @@ usage() {
 vesper-nspawn — run a command or init in a container rootfs
 
   vesper-nspawn -D <dir> [-M name] [-b] [--bind src[:dest]] [--bind-ro src[:dest]]
-                [-u user] [-E NAME=value] [--private-network] [--gui] [command...]
+                [-u user] [-E NAME=value] [--private-network] [--pid-file path] [--gui] [command...]
 
   -D, --directory DIR   container root filesystem
   -b, --boot            run the container's init (OpenRC or systemd)
@@ -21,6 +21,7 @@ vesper-nspawn — run a command or init in a container rootfs
   --bind SRC[:DEST]     bind-mount SRC at DEST (default DEST=SRC)
   --bind-ro SRC[:DEST]  read-only bind-mount
   --private-network     new network namespace (loopback only)
+  --pid-file path       write the unshare pid here just before exec
   --gui                 bind Wayland, X11, PipeWire/pulse, and /dev/dri
                         so graphical apps can appear on the host desktop
 
@@ -58,6 +59,7 @@ need_root() {
 ROOT=""
 MACHINE=""
 BOOT=0
+PIDFILE=""
 PRIVATE_NET=0
 GUI=0
 USER_SPEC=""
@@ -286,6 +288,18 @@ stage2() {
 	exec chroot "$ROOT" "$@"
 }
 
+write_pidfile() {
+	# Record the pid that will exec unshare (same pid after exec). World-readable
+	# so `container list` works without elevation.
+	if [ -n "${PIDFILE:-}" ]; then
+		_dir=$(dirname -- "$PIDFILE")
+		mkdir -p "$_dir" 2>/dev/null || true
+		chmod 0755 "$_dir" 2>/dev/null || true
+		printf '%s\n' "$$" > "$PIDFILE"
+		chmod 0644 "$PIDFILE" 2>/dev/null || true
+	fi
+}
+
 if [ "${1:-}" = "--stage2" ]; then
 	shift
 	stage2 "${1:-}"
@@ -315,9 +329,9 @@ if [ "${1:-}" = "--from-spec" ]; then
 	} >> "$FROM_SPEC"
 	# shellcheck disable=SC2086
 	if unshare --kill-child --help >/dev/null 2>&1; then
-		exec unshare --kill-child $UNSHARE_OPTS -- "$0" --stage2 "$FROM_SPEC"
+		write_pidfile; exec unshare --kill-child $UNSHARE_OPTS -- "$0" --stage2 "$FROM_SPEC"
 	fi
-	exec unshare $UNSHARE_OPTS -- "$0" --stage2 "$FROM_SPEC"
+	write_pidfile; exec unshare $UNSHARE_OPTS -- "$0" --stage2 "$FROM_SPEC"
 fi
 
 # ---- parse arguments (stage 1) ----
@@ -344,6 +358,8 @@ while [ $# -gt 0 ]; do
 		--bind-ro) [ $# -ge 2 ] || die "option $1 needs an argument"; append_bind ro "$2"; shift 2 ;;
 		--bind-ro=*) append_bind ro "${1#*=}"; shift ;;
 		--private-network) PRIVATE_NET=1; shift ;;
+		--pid-file) [ $# -ge 2 ] || die "option $1 needs an argument"; PIDFILE=$2; shift 2 ;;
+		--pid-file=*) PIDFILE=${1#*=}; shift ;;
 		--gui) GUI=1; shift ;;
 		--) shift; CMD_SET=1; break ;;
 		-*) die "unknown option: $1" ;;
@@ -422,6 +438,7 @@ if [ "$(id -u)" -ne 0 ]; then
 		printf 'BOOT=%s\n' "$BOOT"
 		printf 'PRIVATE_NET=%s\n' "$PRIVATE_NET"
 		printf 'USER_SPEC=%s\n' "$USER_SPEC"
+		printf 'PIDFILE=%s\n' "${PIDFILE:-}"
 	} > "$_spec"
 	# store binds / env / cmd as sidecar files so quoting stays simple
 	printf '%s' "$BIND_LIST" > "$_spec.binds"
@@ -454,6 +471,7 @@ else
 		printf 'BOOT=%s\n' "$BOOT"
 		printf 'PRIVATE_NET=%s\n' "$PRIVATE_NET"
 		printf 'USER_SPEC=%s\n' "$USER_SPEC"
+		printf 'PIDFILE=%s\n' "${PIDFILE:-}"
 	} > "$_spec"
 	printf '%s' "$BIND_LIST" > "$_spec.binds"
 	printf '%s' "$SETENV_LIST" > "$_spec.env"
@@ -484,7 +502,7 @@ fi
 if unshare --kill-child --help >/dev/null 2>&1; then
 	# exec so we are the unshare parent (useful for stop)
 	# Do not exec if we need to... actually exec is correct.
-	exec unshare --kill-child $UNSHARE_OPTS -- "$0" --stage2 "$FROM_SPEC"
+	write_pidfile; exec unshare --kill-child $UNSHARE_OPTS -- "$0" --stage2 "$FROM_SPEC"
 else
-	exec unshare $UNSHARE_OPTS -- "$0" --stage2 "$FROM_SPEC"
+	write_pidfile; exec unshare $UNSHARE_OPTS -- "$0" --stage2 "$FROM_SPEC"
 fi

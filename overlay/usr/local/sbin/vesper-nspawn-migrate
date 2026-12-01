@@ -1,6 +1,8 @@
 #!/bin/sh
 # Ensure container tools are installed after an in-place update. Offline-safe
 # (tries --no-network first). Does not delete user data or machines.
+# Also migrates doas: persist for general wheel, nopass for container tools.
+# Never clobbers user-edited doas rules.
 set -e
 
 PKGS="util-linux util-linux-misc debootstrap debian-archive-keyring zstd curl wget iproute2"
@@ -21,10 +23,75 @@ ensure_packages() {
 	return 0
 }
 
-mkdir -p /var/lib/machines /var/log/vesper-nspawn /run/vesper-nspawn 2>/dev/null || true
-chmod 0755 /var/lib/machines 2>/dev/null || true
+# Replace only exact default wheel lines from earlier VesperOS releases
+# with persist. Leave every other line (including "permit nopass vesper as root")
+# untouched. If persist is already present, drop the old default rather than
+# duplicating it.
+migrate_doas_persist() {
+	_f=/etc/doas.conf
+	[ -f "$_f" ] || return 0
+	_tmp=$(mktemp) || return 0
+	awk '
+		$0 == "permit nopass :wheel" ||
+		$0 == "permit nopass :wheel as root" ||
+		$0 == "permit :wheel" ||
+		$0 == "permit :wheel as root" {
+			if (!done) { print "permit persist :wheel"; done = 1 }
+			next
+		}
+		{ print }
+	' "$_f" > "$_tmp" || { rm -f "$_tmp"; return 0; }
+	if ! cmp -s "$_f" "$_tmp"; then
+		cat "$_tmp" > "$_f" || true
+	fi
+	rm -f "$_tmp"
+	return 0
+}
+
+# Install the passwordless container drop-in, or append missing lines to it.
+# Do not rewrite a user-edited drop-in; never touch other doas.d files.
+ensure_doas_container_rules() {
+	_dir=/etc/doas.d
+	_f=$_dir/vesper-containers.conf
+	_l1="permit nopass :wheel as root cmd /usr/local/bin/vesper-container"
+	_l2="permit nopass :wheel as root cmd /usr/local/bin/vesper-nspawn"
+	mkdir -p "$_dir" 2>/dev/null || true
+	chmod 0750 "$_dir" 2>/dev/null || true
+	chown root:root "$_dir" 2>/dev/null || true
+
+	_has() {
+		_line=$1
+		if [ -f /etc/doas.conf ] && grep -qxF "$_line" /etc/doas.conf 2>/dev/null; then
+			return 0
+		fi
+		if [ -f "$_f" ] && grep -qxF "$_line" "$_f" 2>/dev/null; then
+			return 0
+		fi
+		return 1
+	}
+
+	if [ ! -f "$_f" ]; then
+		printf '%s\n' \
+			"# VesperOS: container commands never prompt for a password." \
+			"# Last matching rule wins; this drop-in is read after /etc/doas.conf." \
+			"$_l1" "$_l2" > "$_f" || true
+	else
+		_has "$_l1" || printf '%s\n' "$_l1" >> "$_f"
+		_has "$_l2" || printf '%s\n' "$_l2" >> "$_f"
+	fi
+	if [ -f "$_f" ]; then
+		chown root:root "$_f" 2>/dev/null || true
+		chmod 0640 "$_f" 2>/dev/null || true
+	fi
+	return 0
+}
+
+mkdir -p /var/lib/machines /var/log/vesper-nspawn /var/log/vesper/containers /run/vesper-nspawn 2>/dev/null || true
+chmod 0755 /var/lib/machines /var/log/vesper/containers /run/vesper-nspawn 2>/dev/null || true
 if [ -x /usr/local/bin/vesper-nspawn ]; then
 	chmod 0755 /usr/local/bin/vesper-nspawn /usr/local/bin/vesper-container 2>/dev/null || true
 fi
 ensure_packages
+migrate_doas_persist
+ensure_doas_container_rules
 exit 0
