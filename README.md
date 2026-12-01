@@ -139,8 +139,11 @@ also get a **settings** button on the waybar. Super+comma opens Settings.
 From the live session:
 
 ```bash
-doas vesper-install
+vesper-ctl install
 ```
+
+`vesper-ctl install` asks for your password through `doas` automatically.
+You can also run the installer directly with `doas vesper-install`.
 
 This is a **real VesperOS installer** (not `setup-alpine`). It:
 
@@ -151,7 +154,7 @@ This is a **real VesperOS installer** (not `setup-alpine`). It:
 5. Writes `/etc/fstab`, hostname, and timezone
 6. Builds an initramfs and installs GRUB so the disk boots on its own
 
-Preview without writing: `doas vesper-install --dry-run` or
+Preview without writing: `vesper-ctl install --dry-run` or
 `doas vesper-install --disk /dev/sda --dry-run`.
 
 **The chosen disk is erased.** Use a spare drive or virtual disk, not the live USB.
