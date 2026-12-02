@@ -212,12 +212,45 @@ def window_settings():
     def rb_set_status(msg):
         rb_status.set_text(msg)
 
+    def below_3(ver):
+        v = (ver or "").strip()
+        if v[:1] in "vV":
+            v = v[1:]
+        major = ""
+        for c in v:
+            if c.isdigit():
+                major += c
+            else:
+                break
+        try:
+            return int(major or "0") < 3
+        except ValueError:
+            return False
+
     def do_rollback(_b):
         ver = rb_ver.get_text().strip()
         if not ver:
             rb_set_status("Enter a version to roll back to.")
             rb_buf.set_text("Enter a version, for example 3.0.6 or 4.0.0-beta2.\n")
             return
+        if below_3(ver):
+            dlg = Gtk.MessageDialog(
+                transient_for=win,
+                modal=True,
+                message_type=Gtk.MessageType.WARNING,
+                buttons=Gtk.ButtonsType.YES_NO,
+                text="Roll back below 3.0.0?",
+            )
+            dlg.format_secondary_text(
+                "VesperOS 2.x has no rollback and no beta channel, "
+                "and the container tools will not work there.\n\n"
+                "Proceed anyway?"
+            )
+            resp = dlg.run()
+            dlg.destroy()
+            if resp != Gtk.ResponseType.YES:
+                rb_set_status("Rollback cancelled.")
+                return
         rb_set_status("Rolling back — do not power off.")
         rb_buf.set_text("")
 

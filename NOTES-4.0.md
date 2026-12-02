@@ -22,6 +22,10 @@ release, `v4.0.0-beta5`. Rollback is done here so Saturday should not redo it.
   `vesper-update --rollback <version> --yes` with elevation and shows
   output. An unknown version prints a clear error.
 
+- If the target is older than 3.0.0, warn that 2.x has no rollback or beta
+  channel and that container tools will not work there, then require
+  confirmation (CLI y/N or `--yes`; Settings uses a confirm dialog).
+
 `ver_lt` already orders beta4 < beta5. Testers on beta4: `doas vesper-update`
 then reboot.
 

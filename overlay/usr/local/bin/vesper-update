@@ -1052,7 +1052,18 @@ if [ "$ROLLBACK" -eq 1 ]; then
 	if [ "$(norm_ver "$INSTALLED")" = "$REL_VERSION" ]; then
 		die "already on $REL_VERSION"
 	fi
-	if [ "$YES" -ne 1 ]; then
+	if ver_lt "$REL_VERSION" "3.0.0"; then
+		printf 'Warning: %s is older than 3.0.0. VesperOS 2.x has no rollback and no beta channel, and the container tools will not work there.\n' "$REL_VERSION"
+		if [ "$YES" -ne 1 ]; then
+			[ -t 0 ] || die "refusing to roll back below 3.0.0 without --yes (stdin is not a terminal)"
+			printf 'Roll back VesperOS %s -> %s anyway? [y/N] ' "$INSTALLED" "$REL_VERSION"
+			read -r _ans
+			case "$_ans" in
+				y|Y|yes|YES) ;;
+				*) die "aborted" ;;
+			esac
+		fi
+	elif [ "$YES" -ne 1 ]; then
 		[ -t 0 ] || die "refusing to roll back without --yes (stdin is not a terminal)"
 		printf 'Roll back VesperOS %s -> %s? [y/N] ' "$INSTALLED" "$REL_VERSION"
 		read -r _ans
