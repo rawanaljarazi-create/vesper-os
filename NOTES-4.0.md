@@ -29,7 +29,7 @@ release, `v4.0.0-beta5`. Rollback is done here so Saturday should not redo it.
 `ver_lt` already orders beta4 < beta5. Testers on beta4: `doas vesper-update`
 then reboot.
 
-ISO SHA256: `838578a6217a113513e60c61d971722e444876d46a66afe8e1de8321a6385928`  `vesperos-4.0.0-beta5-x86_64.iso`.
+ISO SHA256: `06f60ea063667b23ebe24811465f579e680937a63d3e50d7371429909645c326`  `vesperos-4.0.0-beta5-x86_64.iso`.
 
 ## 4.0.0-beta4 (2 Dec 2026, Asia/Amman)
 
