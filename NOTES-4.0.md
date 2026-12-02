@@ -1,5 +1,28 @@
 # VesperOS 4.0 handoff
 
+## 4.0.0-beta2 (2 Dec 2026, Asia/Amman)
+
+Shipped only on vesper-os-beta as a normal (non-prerelease) release, tag
+`v4.0.0-beta2`. Hashem hit `Error: no DISPLAY environment variable specified`
+when launching Firefox from the Containers GUI (fedora was stopped). Cause:
+the GUI wrapped `run` in `doas`, which cleared `WAYLAND_DISPLAY` /
+`XDG_RUNTIME_DIR` / PipeWire / D-Bus, and `cmd_run` did not recover them.
+
+Fix: `discover_gui_session` fills those from `/run/user/<uid>` (wayland-*
+socket, X11 socket, hypr runtime dir). `run` always sets
+`MOZ_ENABLE_WAYLAND=1` when a Wayland socket is present. The GUI no longer
+pre-wraps `run` with doas, so a live session env is captured before
+elevation. Shortcuts still call `vesper-ctl container run`, which now
+discovers the session if the env is empty. A stopped machine is fine: `run`
+is a one-off session and does not need `container start`. `ver_lt` treats
+preview < beta < rc < final so 4.0.0-preview1 < 4.0.0-beta2 < 4.0.0.
+
+Testers already on preview1: `doas vesper-update` (beta channel) then reboot.
+
+ISO SHA256: `139ebf32ca52fca85fc6df6d4e633efd093ebfdfdadd83e09af47f80ad0fd8e3`  `vesperos-4.0.0-beta2-x86_64.iso`.
+
+## Preview 1
+
 Preview shipped today (2 Dec 2026, Asia/Amman) as **v4.0.0-preview1**, only on
 the beta repo: https://github.com/rawanaljarazi-create/vesper-os-beta
 
@@ -44,10 +67,8 @@ unchanged. `/etc/vesper/update-channel` is still excluded from updater rsync.
   in the host netns). Until then, `--net private` is isolation only.
 - Harden NixOS create if Hydra's latest-finished URL is flaky; consider a
   pinned successful build. Confirm `/sbin/init` and writable `/nix/store`.
-- Version compare in `vesper-update`: `4.0.0-preview1` is stripped to
-  numeric fields (`4.0.01`), so it can look newer than `4.0.0`. Teach
-  `ver_lt` about pre-release suffixes, or ship the final as `4.0.1` /
-  use `--force` once when jumping from this preview to 4.0.0.
+- `ver_lt` now orders preview < beta < rc < final (done in beta2). Confirm
+  the 4.0.0 final is seen as newer than 4.0.0-beta2 before publishing it.
 - Optional: snapshots of a running machine (freeze or sync while booted),
   deleting a snapshot, GUI restore, private-net toggle in the GUI.
 - When 4.0.0 is ready: changelog + official version strings, ISO, tag

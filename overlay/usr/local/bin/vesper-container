@@ -377,6 +377,57 @@ host_caller() {
 	[ -n "${HOST_USER:-}" ] || HOST_USER=vesper
 }
 
+# When doas/sudo or a .desktop launcher strips the session, recover the
+# Hyprland / Wayland display from the caller's XDG runtime dir.
+discover_gui_session() {
+	_uid=${HOST_UID:-1000}
+	_rt=${HOST_RUNTIME:-${XDG_RUNTIME_DIR:-}}
+	case "$_rt" in
+		"") _rt=/run/user/$_uid ;;
+	esac
+	if [ ! -d "$_rt" ]; then
+		if [ -d "/run/user/$_uid" ]; then
+			_rt=/run/user/$_uid
+		else
+			return 0
+		fi
+	fi
+	HOST_RUNTIME=$_rt
+
+	if [ -z "${HOST_WAYLAND:-}" ]; then
+		HOST_WAYLAND=${WAYLAND_DISPLAY:-}
+	fi
+	if [ -n "$HOST_WAYLAND" ] && [ ! -S "$_rt/$HOST_WAYLAND" ]; then
+		HOST_WAYLAND=""
+	fi
+	if [ -z "$HOST_WAYLAND" ]; then
+		_best=""
+		_best_m=0
+		# Prefer a live wayland-* socket; newest mtime wins (Hyprland
+		# often uses wayland-1 when a greeter already took wayland-0).
+		for _s in "$_rt"/wayland-*; do
+			[ -S "$_s" ] || continue
+			_m=$(stat -c '%Y' "$_s" 2>/dev/null || printf '0')
+			if [ -z "$_best" ] || [ "$_m" -ge "$_best_m" ]; then
+				_best=$(basename "$_s")
+				_best_m=$_m
+			fi
+		done
+		HOST_WAYLAND=$_best
+	fi
+
+	if [ -z "${HOST_DISPLAY:-}" ]; then
+		HOST_DISPLAY=${DISPLAY:-}
+	fi
+	if [ -z "$HOST_DISPLAY" ] && [ -d /tmp/.X11-unix ]; then
+		for _x in /tmp/.X11-unix/X[0-9] /tmp/.X11-unix/X[0-9]*; do
+			[ -e "$_x" ] || continue
+			HOST_DISPLAY=":${_x##*/X}"
+			break
+		done
+	fi
+}
+
 setup_common() {
 	_r=$1
 	_n=$2
@@ -1157,12 +1208,14 @@ cmd_run() {
 		esac
 	done
 	host_caller
+	discover_gui_session
 	[ -n "$name" ] || die "usage: run <name> <app> [args...]"
 	valid_name "$name" || die "invalid machine name: $name"
 	root=$(root_of "$name")
 	[ -d "$root" ] || die "no such machine: $name"
 	[ $# -gt 0 ] || die "usage: run <name> <app> [args...]"
-	# GUI binds
+	# A stopped machine is fine: run is a one-off session, not `start`.
+	# GUI binds — recover the compositor session if doas cleared the env.
 	_binds=""
 	_envs=""
 	_rt=${HOST_RUNTIME:-${XDG_RUNTIME_DIR:-}}
@@ -1179,6 +1232,14 @@ cmd_run() {
 	[ -d /tmp/.X11-unix ] && _binds="$_binds --bind /tmp/.X11-unix"
 	[ -n "$_dp" ] && _envs="$_envs -E DISPLAY=$_dp"
 	[ -d /dev/dri ] && _binds="$_binds --bind /dev/dri"
+	# Firefox (and other Mozilla apps) need this when launched without a
+	# terminal session, otherwise they demand DISPLAY and exit 1.
+	if [ -n "$_wd" ]; then
+		_envs="$_envs -E MOZ_ENABLE_WAYLAND=1"
+	fi
+	if [ -z "$_wd" ] && [ -z "$_dp" ]; then
+		die "no Wayland or X11 display for uid ${HOST_UID:-?} (XDG_RUNTIME_DIR=${_rt:-unset})"
+	fi
 	_user=$(ensure_run_user "$root" "$HOST_UID" "$HOST_GID" "$HOST_USER")
 	[ -n "$_user" ] || die "could not create a guest user for uid $HOST_UID"
 	_home=$(awk -F: -v n="$_user" '$1==n{print $6; exit}' "$root/etc/passwd")
@@ -1405,9 +1466,16 @@ if [ "$CMD" = run ] && [ "$(id -u)" -ne 0 ]; then
 	# remaining: app + args
 	# Rebuild and elevate with the forwarded flags (doas clears the environment).
 	# shellcheck disable=SC2086
-	set -- run "$name" --host-uid "$(id -u)" --host-gid "$(id -g)" --host-user "$(id -un)" \
-		--host-runtime "${XDG_RUNTIME_DIR:-}" \
-		--host-wayland "${WAYLAND_DISPLAY:-}" --host-display "${DISPLAY:-}" -- "$@"
+	HOST_UID=$(id -u)
+	HOST_GID=$(id -g)
+	HOST_USER=$(id -un)
+	HOST_RUNTIME=${XDG_RUNTIME_DIR:-}
+	HOST_WAYLAND=${WAYLAND_DISPLAY:-}
+	HOST_DISPLAY=${DISPLAY:-}
+	discover_gui_session
+	set -- run "$name" --host-uid "$HOST_UID" --host-gid "$HOST_GID" --host-user "$HOST_USER" \
+		--host-runtime "${HOST_RUNTIME:-}" \
+		--host-wayland "${HOST_WAYLAND:-}" --host-display "${HOST_DISPLAY:-}" -- "$@"
 	need_root "$@"
 fi
 

@@ -4,7 +4,7 @@
 # without repartitioning, formatting, or touching user data.
 set -eu
 
-SCRIPT_VERSION="4.0.0-preview1"
+SCRIPT_VERSION="4.0.0-beta2"
 STABLE_REPO="rawanaljarazi-create/vesper-os"
 BETA_REPO="rawanaljarazi-create/vesper-os-beta"
 CHANNEL_FILE="${VESPER_UPDATE_CHANNEL_FILE:-/etc/vesper/update-channel}"
@@ -174,16 +174,43 @@ norm_ver() {
 	printf '%s\n' "$1" | sed 's/^[vV]//'
 }
 
-# Return 0 if $1 is older than $2 (dotted numeric versions, leading v ignored).
+# Split "4.0.0-beta2" into dotted core (4.0.0) and suffix (preview1).
+ver_core() {
+	printf '%s\n' "$(norm_ver "$1")" | sed 's/[^0-9.].*//'
+}
+
+ver_suffix() {
+	printf '%s\n' "$(norm_ver "$1")" | sed 's/^[0-9.]*[-]*//'
+}
+
+# preview/pre/alpha < beta < rc < final (empty suffix).
+ver_pre_rank() {
+	case "$1" in
+		"") printf '3\n' ;;
+		preview*|pre*|alpha*) printf '0\n' ;;
+		beta*) printf '1\n' ;;
+		rc*) printf '2\n' ;;
+		*) printf '1\n' ;;
+	esac
+}
+
+ver_pre_num() {
+	_n=$(printf '%s' "$1" | tr -cd '0-9')
+	printf '%s\n' "${_n:-0}"
+}
+
+# Return 0 if $1 is older than $2 (leading v ignored).
+# 4.0.0-beta2 < 4.0.0-beta2 < 4.0.0 < 4.0.1
 ver_lt() {
 	_a=$(norm_ver "$1")
 	_b=$(norm_ver "$2")
 	[ "$_a" = "$_b" ] && return 1
-	# Compare up to 4 numeric fields; non-numeric tails sort as 0.
+	_ac=$(ver_core "$1")
+	_bc=$(ver_core "$2")
 	IFS=.
-	set -- $_a
+	set -- $_ac
 	_a1=${1:-0} _a2=${2:-0} _a3=${3:-0} _a4=${4:-0}
-	set -- $_b
+	set -- $_bc
 	_b1=${1:-0} _b2=${2:-0} _b3=${3:-0} _b4=${4:-0}
 	unset IFS
 	_a1=$(printf '%s' "$_a1" | tr -cd '0-9'); _a1=${_a1:-0}
@@ -201,6 +228,17 @@ ver_lt() {
 	if [ "$_a3" -lt "$_b3" ]; then return 0; fi
 	if [ "$_a3" -gt "$_b3" ]; then return 1; fi
 	if [ "$_a4" -lt "$_b4" ]; then return 0; fi
+	if [ "$_a4" -gt "$_b4" ]; then return 1; fi
+	# Same numeric core: a pre-release is older than a later pre or the final.
+	_as=$(ver_suffix "$_a")
+	_bs=$(ver_suffix "$_b")
+	_ar=$(ver_pre_rank "$_as")
+	_br=$(ver_pre_rank "$_bs")
+	if [ "$_ar" -lt "$_br" ]; then return 0; fi
+	if [ "$_ar" -gt "$_br" ]; then return 1; fi
+	_an=$(ver_pre_num "$_as")
+	_bn=$(ver_pre_num "$_bs")
+	if [ "$_an" -lt "$_bn" ]; then return 0; fi
 	return 1
 }
 

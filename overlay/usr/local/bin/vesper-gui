@@ -622,7 +622,20 @@ def window_containers():
         if not app:
             set_status("Enter an app name to run.")
             return
-        run_admin(["run", n, app], f"Running {app} in {n}")
+        # Do not pre-wrap with doas: vesper-container must see the
+        # compositor env (WAYLAND_DISPLAY, XDG_RUNTIME_DIR) before it elevates.
+        def work():
+            GLib.idle_add(set_status, f"Running {app} in {n}")
+            rc, out = run_cmd(["vesper-ctl", "container", "run", n, app], timeout=600)
+            GLib.idle_add(append, out + "\n")
+            GLib.idle_add(
+                set_status,
+                f"Running {app} in {n} done." if rc == 0 else f"Running {app} in {n} failed (exit {rc}).",
+            )
+            crc, cout = run_cmd(["vesper-ctl", "container", "list"], timeout=20)
+            if crc == 0:
+                GLib.idle_add(buf.set_text, (cout or "") + ("\n" + out if out else ""))
+        threading.Thread(target=work, daemon=True).start()
 
     def do_shortcut(_b):
         n = need_name()

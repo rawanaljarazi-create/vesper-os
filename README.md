@@ -26,14 +26,16 @@ See [Releases](https://github.com/rawanaljarazi-create/vesper-os-beta/releases).
 
 ## Current beta
 
-**[VesperOS 4.0.0-preview1](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-preview1)**
-(`vesperos-4.0.0-preview1-x86_64.iso`, ~672 MiB)
+**[VesperOS 4.0.0-beta2](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-beta2)**
+(`vesperos-4.0.0-beta2-x86_64.iso`, ~672 MiB)
 
 ```
-3ccaee64aa7be7d2523eef2c69ea2c8540b6b7f086b19144fd3f7b279aeb1d09  vesperos-4.0.0-preview1-x86_64.iso
+139ebf32ca52fca85fc6df6d4e633efd093ebfdfdadd83e09af47f80ad0fd8e3  vesperos-4.0.0-beta2-x86_64.iso
 ```
 
 ## Changelog
+
+**[4.0.0-beta2](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-beta2)** — `container run` recovers the Hyprland session (`WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, PipeWire, D-Bus) when doas or a desktop launcher strips the environment, and sets `MOZ_ENABLE_WAYLAND=1` for Firefox. Works from a terminal, the Containers GUI, and fuzzel shortcuts, including while the machine is stopped. `vesper-update` now orders preview < beta < final.
 
 **[4.0.0-preview1](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-preview1)** — Container shortcuts (`.desktop` entries via `vesper-ctl container shortcut` / `shortcuts`), snapshots and clones (`snapshot` / `snapshots` / `restore` / `clone`), opt-in private network namespace (`--net private`, loopback only in this preview), more distros (`opensuse`, `void`, `nixos`), and a Containers window in `vesper-gui` (`vesper-ctl containers`). Desktop environments inside a container, and private-net NAT, are deferred. Firefox/`container run` on the host Hyprland desktop is unchanged.
 
