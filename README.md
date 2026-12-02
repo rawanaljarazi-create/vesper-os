@@ -15,6 +15,7 @@ A custom **Alpine Linux** live (and installable) system with a clean, minimal
 - Default user: `vesper` / `vesper` (root is also `vesper`)
 - Hostname: `vesper` — timezone defaults to **Asia/Amman** (configurable during install)
 - Hardware support: `amdgpu` + Mesa, AMD microcode (`/boot/amd-ucode.img`), and Realtek Wi-Fi/BT firmware included out of the box
+- Current release: **[VesperOS 3.0.3](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.3)** (hybrid BIOS+UEFI x86_64 ISO, ~672 MiB)
 
 ## System requirements
 
@@ -39,16 +40,18 @@ A custom **Alpine Linux** live (and installable) system with a clean, minimal
 
 ## Flash the ISO to a USB stick
 
-Download the latest hybrid BIOS + UEFI x86_64 ISO (~672 MiB) and its SHA256
-checksum from the
-[latest release](https://github.com/rawanaljarazi-create/vesper-os/releases/latest).
+Download **[VesperOS 3.0.3](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.3)**
+(`vesperos-3.0.3-x86_64.iso`, ~672 MiB) and its SHA256 checksum. SHA256:
+
+```
+780aee3dbf1fbe752a5bb0b1bbee1abf7707bc73be5dfcfbcc57432eff9a031e  vesperos-3.0.3-x86_64.iso
+```
+
+Verify with `sha256sum -c vesperos-3.0.3-x86_64.iso.sha256`. Newer builds, when
+published, appear under
+[Releases](https://github.com/rawanaljarazi-create/vesper-os/releases).
 The ISO boots on firmware with Secure Boot disabled; it does not ship a
 signed shim, so firmware Secure Boot must be turned off (or use legacy BIOS).
-Verify the checksum first:
-
-```bash
-sha256sum -c vesperos-*-x86_64.iso.sha256
-```
 
 **Supported USB flashers (Windows, macOS, Linux):**
 - **Rufus** (Windows — choose **DD Image mode** if prompted)
@@ -138,7 +141,8 @@ also get a **settings** button on the waybar. Super+comma opens Settings.
 
 VesperOS can run other systems in containers (systemd-nspawn style) without
 switching the host to systemd. The host stays on BusyBox init and OpenRC.
-Machines are stored in `/var/lib/machines`. The host network is shared.
+Machines are stored in `/var/lib/machines`. The host network is shared, and
+guests follow the host DNS and timezone (`resolv.conf` and `localtime`).
 
 ```bash
 vesper-ctl container create mybox alpine    # also: debian, ubuntu, arch, fedora
@@ -152,13 +156,22 @@ vesper-ctl container remove mybox           # asks for confirmation
 
 `create` bootstraps Alpine with `apk --root`, Debian/Ubuntu with `debootstrap`,
 and Arch/Fedora from official rootfs / container images. `start` runs the
-guest init (`/sbin/init` or systemd inside the machine). `list` is readable
+guest init (`/sbin/init` or systemd inside the machine). Guest console output
+is logged to `/var/log/vesper/containers/<name>.log`. `list` is readable
 without a password and shows `running`, `in use` (a one-off shell on a stopped
 machine), or `stopped`. `run` bind-mounts the
 Wayland socket, `XDG_RUNTIME_DIR`, PipeWire/Pulse sockets, `/dev/dri`, and
 `/tmp/.X11-unix` so apps appear on the desktop with sound. Container commands
-are passwordless for `wheel`; other `doas` commands cache the password for a
-few minutes (`persist`).
+are passwordless for `wheel` (`permit nopass` on `vesper-container` and
+`vesper-nspawn`); other `doas` commands cache the password for a few minutes
+(`persist`).
+
+Some official images (notably Fedora Container-Base) ship without systemd or
+`/sbin/init`. In that case `start` keeps the machine up in **minimal mode**
+(a small keep-alive as PID 1) and prints `no init in image; running in
+minimal mode`. `list` still shows `running`, and `shell`, `run`, and `stop`
+work. To enable a full guest boot on Fedora, install systemd from inside the
+machine (`dnf install systemd`) and `start` again.
 
 **Limits:** systemd can run *inside* a guest (cgroup2 is mounted and
 `container=vesper-nspawn` is set) even though the host does not use systemd.
@@ -197,19 +210,18 @@ Preview without writing: `vesper-ctl install --dry-run` or
 
 ## Updating
 
-On an installed VesperOS system, update in place without erasing the disk.
-User files, accounts, network settings, and the disk layout are preserved
-(including BIOS installs — an update does not convert to UEFI).
+On an installed VesperOS system, update in place to 3.0.3 (or later) without
+erasing the disk. User files, accounts, network settings, and the disk layout
+are preserved (including BIOS installs — an update does not convert to UEFI).
 
 ```bash
 vesper-update --check
 doas vesper-update
 ```
 
-Or open **System Update** from the launcher (`vesper-gui update`). Reboot
-after a successful update. To fix lock-screen password checks and a broken
-Flatpak/Flathub repo without a full update: `doas vesper-update --repair`
-(or `doas vesper-flatpak-fix`).
+Then reboot. Or open **System Update** from the launcher (`vesper-gui update`).
+To fix lock-screen password checks and a broken Flatpak/Flathub repo without a
+full update: `doas vesper-update --repair` (or `doas vesper-flatpak-fix`).
 
 ## Layout
 
@@ -219,3 +231,13 @@ scripts/     make-iso.sh, wallpaper generator, live initramfs, QEMU test
 releases/    finished ISO + SHA256
 stage/       temporary rootfs / squashfs (safe to delete after a build)
 ```
+
+## Changelog
+
+**[3.0.3](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.3)** — When a container image has no init (Fedora Container-Base, and similar Debian/Ubuntu/Arch images), `start` uses a minimal keep-alive as PID 1 so the machine stays `running` and `shell` / `run` / `stop` work.
+
+**[3.0.2](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.2)** — `container create … fedora` unpacks official Fedora OCI images (`index.json` and layer blobs). A failed create removes the partial machine dir.
+
+**[3.0.1](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.1)** — `container list` reports the correct state without a password prompt. Container commands are passwordless for `wheel`; other `doas` commands use `persist`. A one-off shell on a stopped machine shows `in use`.
+
+**[3.0.0](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.0)** — systemd-nspawn-style containers via `vesper-ctl container`, without switching the host to systemd. Shared host network, DNS, and timezone; GUI apps on the Hyprland desktop with `run`.
