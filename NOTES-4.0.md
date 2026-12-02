@@ -217,3 +217,5 @@ doas vesper-update --channel stable
 Preview ISO SHA256:
 
     3ccaee64aa7be7d2523eef2c69ea2c8540b6b7f086b19144fd3f7b279aeb1d09  vesperos-4.0.0-preview1-x86_64.iso
+
+- Hotswap TTY login bug (reported beta7): typing root at the getty never reaches the password prompt; fix the console/VT wiring. Until then the docs/GUI should say hotswap is experimental (may not work) or that you need to create a user first.
