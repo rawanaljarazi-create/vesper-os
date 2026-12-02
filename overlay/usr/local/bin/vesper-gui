@@ -166,6 +166,30 @@ def window_settings():
     def open_upd(_b):
         subprocess.Popen([sys.executable, sys.argv[0], "update"])
     box.pack_start(btn("Open system update", open_upd, accent=True), False, False, 0)
+    ch_lab = Gtk.Label(label="Update channel: …", xalign=0)
+    ch_lab.get_style_context().add_class("muted")
+    box.pack_start(ch_lab, False, False, 0)
+
+    def refresh_ch():
+        rc, out = run_cmd(["vesper-update", "--channel"], timeout=10)
+        line = "stable"
+        for raw in (out or "").splitlines():
+            if raw.lower().startswith("channel"):
+                line = raw.split(":", 1)[-1].strip() or line
+                break
+        ch_lab.set_text(f"Update channel: {line}")
+
+    def set_ch(name):
+        def work():
+            run_cmd(admin_cmd(["vesper-update", "--channel", name]), timeout=20)
+            GLib.idle_add(refresh_ch)
+        threading.Thread(target=work, daemon=True).start()
+
+    chrow = Gtk.Box(spacing=8)
+    chrow.pack_start(btn("Stable", lambda _b: set_ch("stable")), False, False, 0)
+    chrow.pack_start(btn("Beta", lambda _b: set_ch("beta")), False, False, 0)
+    box.pack_start(chrow, False, False, 0)
+    refresh_ch()
     def lock(_b):
         if shutil_which("swaylock"):
             subprocess.Popen(["swaylock", "-f"])
@@ -186,6 +210,9 @@ def window_update():
     status = Gtk.Label(label="Checking…", xalign=0)
     status.get_style_context().add_class("accent")
     box.pack_start(status, False, False, 0)
+    ch_lab = Gtk.Label(label="Channel: …", xalign=0)
+    ch_lab.get_style_context().add_class("muted")
+    box.pack_start(ch_lab, False, False, 0)
     sc, buf = text_view("Querying the latest release…\n")
     box.pack_start(sc, True, True, 0)
     row = Gtk.Box(spacing=8)
@@ -211,9 +238,36 @@ def window_update():
             set_status("Check failed.")
         return False
 
+    def channel_name(out=""):
+        for raw in (out or "").splitlines():
+            low = raw.lower()
+            if low.startswith("channel"):
+                return raw.split(":", 1)[-1].strip()
+        return ""
+
+    def refresh_channel_label(extra=""):
+        if extra:
+            ch_lab.set_text(f"Channel: {extra}")
+            return
+        rc, out = run_cmd(["vesper-update", "--channel"], timeout=10)
+        name = channel_name(out) or "stable"
+        ch_lab.set_text(f"Channel: {name}")
+
+    def set_channel(name):
+        def work():
+            rc, out = run_cmd(admin_cmd(["vesper-update", "--channel", name]), timeout=20)
+            GLib.idle_add(append, out + "\n")
+            GLib.idle_add(refresh_channel_label)
+            # Re-check the newly selected channel.
+            crc, cout = run_cmd(["vesper-update", "--check"], timeout=90)
+            GLib.idle_add(on_check_done, crc, cout)
+        threading.Thread(target=work, daemon=True).start()
+
     def do_check():
+        refresh_channel_label()
         rc, out = run_cmd(["vesper-update", "--check"], timeout=90)
         GLib.idle_add(on_check_done, rc, out)
+        GLib.idle_add(refresh_channel_label, channel_name(out) or "")
 
     def run_update(_b):
         set_status("Updating — do not power off.")
@@ -245,6 +299,8 @@ def window_update():
         subprocess.Popen(admin_cmd(["reboot"]))
 
     row.pack_start(btn("Update now", run_update, accent=True), False, False, 0)
+    row.pack_start(btn("Stable", lambda _b: set_channel("stable")), False, False, 0)
+    row.pack_start(btn("Beta", lambda _b: set_channel("beta")), False, False, 0)
     row.pack_start(btn("Repair lock screen", run_repair), False, False, 0)
     row.pack_start(btn("Reboot", do_reboot), False, False, 0)
 

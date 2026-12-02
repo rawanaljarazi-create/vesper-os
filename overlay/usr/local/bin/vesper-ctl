@@ -1,5 +1,5 @@
 #!/bin/sh
-# vesper-ctl — system utility for VesperOS 3.0.5
+# vesper-ctl — system utility for VesperOS 3.0.6
 set -eu
 
 usage() {
@@ -17,6 +17,8 @@ vesper-ctl — VesperOS control
   vesper-ctl install --dry-run    print the installer plan only
   vesper-ctl settings             open Settings
   vesper-ctl update               open the graphical updater
+  vesper-ctl channel [beta|stable]
+                             show or switch the update channel
   vesper-ctl store                open the app store
   vesper-ctl sound                audio diagnostic (cards, pipewire, groups)
   vesper-ctl container create <name> [alpine|debian|ubuntu|arch|fedora]
@@ -35,7 +37,7 @@ cmd_version() {
 		. /etc/os-release
 		printf '%s\n' "${VERSION_ID:-${VERSION:-unknown}}"
 	else
-		printf '3.0.5\n'
+		printf '3.0.6\n'
 	fi
 }
 
@@ -77,7 +79,7 @@ cmd_info() {
 		. /etc/os-release
 		echo "$PRETTY_NAME"
 	else
-		echo "VesperOS 3.0.5 (Alpine-based)"
+		echo "VesperOS 3.0.6 (Alpine-based)"
 	fi
 	echo "Hostname : $(hostname 2>/dev/null || echo vesper)"
 	echo "Kernel   : $(uname -srm)"
@@ -218,10 +220,24 @@ cmd_sound() {
 	fi
 }
 
+cmd_channel() {
+	# Show or switch the vesper-update channel. Switching writes
+	# /etc/vesper/update-channel and may need root.
+	if [ -x /usr/local/bin/vesper-update ]; then
+		if [ -n "${1:-}" ]; then
+			exec /usr/local/bin/vesper-update --channel "$1"
+		fi
+		exec /usr/local/bin/vesper-update --channel
+	fi
+	echo "vesper-update not found" >&2
+	exit 1
+}
+
 cmd="${1:-help}"
 case "$cmd" in
 	info) cmd_info ;;
 	version|--version|-V) cmd_version ;;
+	channel) shift; cmd_channel "${1:-}" ;;
 	sound) cmd_sound ;;
 	wifi) shift; cmd_wifi "${1:-}" ;;
 	desktop) shift; cmd_desktop "${1:-status}" ;;

@@ -4,8 +4,11 @@
 # without repartitioning, formatting, or touching user data.
 set -eu
 
-SCRIPT_VERSION="3.0.5"
-REPO="${VESPER_UPDATE_REPO:-rawanaljarazi-create/vesper-os}"
+SCRIPT_VERSION="3.0.6"
+STABLE_REPO="rawanaljarazi-create/vesper-os"
+BETA_REPO="rawanaljarazi-create/vesper-os-beta"
+CHANNEL_FILE="${VESPER_UPDATE_CHANNEL_FILE:-/etc/vesper/update-channel}"
+REPO="${VESPER_UPDATE_REPO:-$STABLE_REPO}"
 API_URL="https://api.github.com/repos/${REPO}/releases/latest"
 UA="vesper-update/${SCRIPT_VERSION}"
 WORKDIR="/var/tmp/vesper-update"
@@ -15,6 +18,8 @@ FORCE=0
 YES=0
 REPAIR=0
 CONTINUE=0
+SET_CHANNEL=""
+SHOW_CHANNEL=0
 
 ISO_MNT=""
 ROOT_MNT=""
@@ -29,6 +34,9 @@ vesper-update $SCRIPT_VERSION — update VesperOS without erasing the disk
   vesper-update --force      Reinstall even if the version matches
   vesper-update --yes        Skip the confirmation prompt
   vesper-update --repair     Fix shadow permissions and the Flatpak repo (no download)
+  vesper-update --channel    Show the update channel (stable or beta)
+  vesper-update --channel beta|stable
+                             Switch channel (does not install or downgrade)
   vesper-update --help       This help
 
 User data is preserved: /home, /root, /var, accounts, fstab, hostname,
@@ -39,8 +47,14 @@ Run an actual update as root:  doas vesper-update
 To fix lock-screen password checks and the Flatpak/Flathub repo without a
 full update:  doas vesper-update --repair
 
-Default source: https://github.com/rawanaljarazi-create/vesper-os/releases/latest
-Override the repo (for testing a fork or a prerelease repo):
+The update channel is stored in /etc/vesper/update-channel (default: stable).
+  stable  https://github.com/rawanaljarazi-create/vesper-os/releases/latest
+  beta    https://github.com/rawanaljarazi-create/vesper-os-beta/releases/latest
+
+Switching from beta back to stable does not downgrade. You stay on the
+installed version until a stable release catches up, or pass --force.
+
+Override the repo (for testing a fork):
   VESPER_UPDATE_REPO=owner/repo vesper-update --check
   doas env VESPER_UPDATE_REPO=owner/repo vesper-update
 USAGE
@@ -49,6 +63,57 @@ USAGE
 die() { printf 'vesper-update: %s\n' "$*" >&2; exit 1; }
 log() { printf '==> %s\n' "$*"; }
 need_cmd() { command -v "$1" >/dev/null 2>&1 || die "missing command: $1"; }
+
+# Channel: "stable" (default) or "beta". Missing/empty/unknown file => stable.
+read_channel() {
+	CHANNEL=stable
+	if [ -f "$CHANNEL_FILE" ]; then
+		_c=$(awk 'NF && $1 !~ /^#/ { print $1; exit }' "$CHANNEL_FILE" 2>/dev/null || true)
+		_c=$(printf '%s' "$_c" | tr 'A-Z' 'a-z')
+		case "$_c" in
+			beta) CHANNEL=beta ;;
+			stable|"") CHANNEL=stable ;;
+			*) CHANNEL=stable ;;
+		esac
+	fi
+}
+
+# Select the GitHub repo for the current channel unless VESPER_UPDATE_REPO is set.
+apply_channel_repo() {
+	read_channel
+	if [ -n "${VESPER_UPDATE_REPO:-}" ]; then
+		REPO=$VESPER_UPDATE_REPO
+	elif [ "$CHANNEL" = "beta" ]; then
+		REPO=$BETA_REPO
+	else
+		REPO=$STABLE_REPO
+	fi
+	API_URL="https://api.github.com/repos/${REPO}/releases/latest"
+}
+
+write_channel() {
+	_new=$1
+	case "$_new" in
+		stable|beta) ;;
+		*) die "channel must be stable or beta (got: $_new)" ;;
+	esac
+	_dir=$(dirname -- "$CHANNEL_FILE")
+	mkdir -p "$_dir"
+	printf '%s\n' "$_new" > "$CHANNEL_FILE"
+	chmod 0644 "$CHANNEL_FILE" 2>/dev/null || true
+	CHANNEL=$_new
+}
+
+show_channel() {
+	apply_channel_repo
+	printf 'Channel : %s\n' "$CHANNEL"
+	printf 'Repo    : %s\n' "$REPO"
+	if [ -f "$CHANNEL_FILE" ]; then
+		printf 'File    : %s\n' "$CHANNEL_FILE"
+	else
+		printf 'File    : %s (not set; default is stable)\n' "$CHANNEL_FILE"
+	fi
+}
 
 # Fix ownership/mode only — never rewrite shadow contents (user passwords).
 # pam_unix's unix_chkpwd is setgid shadow and must be able to read these files.
@@ -554,6 +619,7 @@ apply_update() {
 			--exclude=/timezone \
 			--exclude=/resolv.conf \
 			--exclude=/runlevels/ \
+			--exclude=/vesper/update-channel \
 			"$_src/etc/" /etc/
 		merge_runlevels "$_src"
 	fi
@@ -619,6 +685,17 @@ while [ $# -gt 0 ]; do
 		--force) FORCE=1 ;;
 		--yes|-y) YES=1 ;;
 		--repair) REPAIR=1 ;;
+		--channel)
+			if [ $# -ge 2 ] && [ -n "${2:-}" ]; then
+				case "$2" in
+					-*) SHOW_CHANNEL=1 ;;
+					*) SET_CHANNEL=$2; shift ;;
+				esac
+			else
+				SHOW_CHANNEL=1
+			fi
+			;;
+		--channel=*) SET_CHANNEL=${1#*=} ;;
 		--continue-from)
 			# Internal: re-exec after download, from a copy outside /usr.
 			[ $# -ge 2 ] || die "--continue-from needs a directory"
@@ -634,6 +711,26 @@ while [ $# -gt 0 ]; do
 done
 
 installed_version
+apply_channel_repo
+
+if [ -n "$SET_CHANNEL" ]; then
+	need_root "$0" --channel "$SET_CHANNEL"
+	_prev=$CHANNEL
+	write_channel "$SET_CHANNEL"
+	apply_channel_repo
+	show_channel
+	if [ "$_prev" = "beta" ] && [ "$CHANNEL" = "stable" ]; then
+		printf '\nSwitching to stable does not downgrade. This system stays on\n'
+		printf 'the installed version (%s) until a stable release catches up.\n' "${INSTALLED:-unknown}"
+		printf 'To install the current stable release anyway:  doas vesper-update --force\n'
+	fi
+	exit 0
+fi
+
+if [ "$SHOW_CHANNEL" -eq 1 ]; then
+	show_channel
+	exit 0
+fi
 
 if [ "$CHECK" -eq 1 ]; then
 	need_cmd awk
@@ -651,6 +748,7 @@ if [ "$CHECK" -eq 1 ]; then
 	_inst=${INSTALLED:-unknown}
 	_pretty=${INSTALLED_PRETTY:-VesperOS}
 	printf 'Installed : %s%s\n' "$_inst" "${INSTALLED_PRETTY:+  ($INSTALLED_PRETTY)}"
+	printf 'Channel   : %s\n' "$CHANNEL"
 	printf 'Latest    : %s  (tag %s)\n' "$REL_VERSION" "$REL_TAG"
 	printf 'Repo      : %s\n' "$REPO"
 	printf 'ISO       : %s\n' "$REL_ISO_URL"
@@ -676,7 +774,10 @@ if [ "$CHECK" -eq 1 ]; then
 		printf 'Status    : update available\n'
 		exit 0
 	fi
-	printf 'Status    : installed version is newer than the latest release\n'
+	printf 'Status    : installed version is newer than the latest %s release\n' "$CHANNEL"
+	if [ "$CHANNEL" = "stable" ]; then
+		printf 'Note      : this system will stay on %s until stable catches up (or use --force)\n' "$INSTALLED"
+	fi
 	exit 0
 fi
 
@@ -758,6 +859,7 @@ mkdir -p "$WORKDIR"
 trap cleanup EXIT INT TERM
 
 log "installed version: ${INSTALLED:-unknown}"
+log "update channel: $CHANNEL ($REPO)"
 log "querying GitHub: $API_URL"
 if ! http_get "$API_URL" "$WORKDIR/release.json" quiet; then
 	die "failed to query $API_URL"
@@ -777,7 +879,7 @@ if [ "$(norm_ver "$INSTALLED")" = "$REL_VERSION" ] && [ "$FORCE" -ne 1 ]; then
 fi
 
 if ver_lt "$REL_VERSION" "$INSTALLED" && [ "$FORCE" -ne 1 ]; then
-	die "installed $INSTALLED is newer than latest $REL_VERSION (use --force to install anyway)"
+	die "installed $INSTALLED is newer than $CHANNEL $REL_VERSION; staying on the installed version until this channel catches up (use --force to install anyway)"
 fi
 
 if [ "$YES" -ne 1 ]; then
