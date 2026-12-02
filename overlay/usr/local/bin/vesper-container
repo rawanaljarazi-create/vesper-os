@@ -265,6 +265,8 @@ cmd_create() {
 		die "machine '$name' already exists ($root)"
 	fi
 	mkdir -p "$MACHINES"
+	# Drop a partial machine dir if create fails mid-way (so list stays clean).
+	trap 'rm -rf -- "$root"; trap - EXIT' EXIT
 	case "$distro" in
 		alpine) create_alpine "$root" "$name" ;;
 		debian) create_debian "$root" "$name" debian ;;
@@ -276,6 +278,7 @@ cmd_create() {
 	setup_common "$root" "$name"
 	ensure_user "$root"
 	write_meta "$name" "$distro"
+	trap - EXIT
 	log "created $name ($distro) in $root"
 }
 
@@ -381,6 +384,185 @@ _fetch() {
 	fi
 }
 
+# List container image layer blob paths (tab media type) for an unpacked
+# OCI or Docker-save directory. Prefers python3 (shipped on VesperOS);
+# falls back to a busybox-friendly walk of index.json / manifest.json.
+list_image_layers() {
+	_imgdir=$1
+	if command -v python3 >/dev/null 2>&1; then
+		python3 - "$_imgdir" <<'PYOCI'
+import json, os, sys
+
+def load(path):
+    with open(path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+def blob(root, digest):
+    hexd = digest.split(":", 1)[-1]
+    for cand in (
+        os.path.join(root, "blobs", "sha256", hexd),
+        os.path.join(root, "blobs", digest.replace(":", os.sep)),
+    ):
+        if os.path.isfile(cand):
+            return cand
+    raise SystemExit("missing blob %s" % digest)
+
+def is_manifest(doc):
+    return isinstance(doc, dict) and "layers" in doc
+
+def pick_manifest(doc):
+    manifests = doc.get("manifests") or []
+    for m in manifests:
+        plat = m.get("platform") or {}
+        arch = plat.get("architecture") or ""
+        osname = plat.get("os") or "linux"
+        if arch in ("amd64", "x86_64") and osname in ("linux",):
+            return m
+    for m in manifests:
+        plat = m.get("platform") or {}
+        if (plat.get("architecture") or "") in ("amd64", "x86_64"):
+            return m
+    return manifests[0] if manifests else None
+
+def resolve(root, doc):
+    if is_manifest(doc):
+        return doc
+    if isinstance(doc, dict) and doc.get("manifests"):
+        m = pick_manifest(doc)
+        if not m or not m.get("digest"):
+            raise SystemExit("no usable manifest in OCI index")
+        return resolve(root, load(blob(root, m["digest"])))
+    raise SystemExit("unrecognized OCI json")
+
+root = sys.argv[1]
+idx = os.path.join(root, "index.json")
+manp = os.path.join(root, "manifest.json")
+if os.path.isfile(idx):
+    man = resolve(root, load(idx))
+    for layer in man.get("layers") or []:
+        print("%s\t%s" % (blob(root, layer["digest"]), layer.get("mediaType") or ""))
+    sys.exit(0)
+if os.path.isfile(manp):
+    doc = load(manp)
+    entries = doc if isinstance(doc, list) else [doc]
+    for ent in entries:
+        for layer in ent.get("Layers") or ent.get("layers") or []:
+            if isinstance(layer, dict):
+                path = blob(root, layer["digest"]) if layer.get("digest") else ""
+                print("%s\t%s" % (path, layer.get("mediaType") or ""))
+            else:
+                print("%s\t" % os.path.join(root, layer))
+    sys.exit(0)
+sys.exit(2)
+PYOCI
+		return $?
+	fi
+	# jq-free fallback for a typical single-arch OCI image or docker save.
+	if [ -f "$_imgdir/index.json" ]; then
+		_json=$_imgdir/index.json
+		_guard=0
+		while [ "$_guard" -lt 6 ]; do
+			_guard=$((_guard + 1))
+			_dig=$(tr '{},[]' '\n' < "$_json" | sed -n 's/^[[:space:]]*"digest":[[:space:]]*"sha256:\([0-9a-fA-F]*\)".*/\1/p' | head -n1)
+			[ -n "$_dig" ] || return 1
+			_blob=$_imgdir/blobs/sha256/$_dig
+			[ -f "$_blob" ] || return 1
+			if grep -q '"layers"' "$_blob" 2>/dev/null; then
+				# Print layer digests in order; skip the config digest (appears first).
+				tr '{},[]' '\n' < "$_blob" | sed -n 's/^[[:space:]]*"digest":[[:space:]]*"sha256:\([0-9a-fA-F]*\)".*/\1/p' | {
+					_first=1
+					while read -r _ld; do
+						if [ "$_first" -eq 1 ]; then
+							_first=0
+							continue
+						fi
+						[ -f "$_imgdir/blobs/sha256/$_ld" ] || return 1
+						printf '%s\t\n' "$_imgdir/blobs/sha256/$_ld"
+					done
+				}
+				return 0
+			fi
+			_json=$_blob
+		done
+		return 1
+	fi
+	if [ -f "$_imgdir/manifest.json" ]; then
+		tr ',[]"' '\n' < "$_imgdir/manifest.json" | grep -E 'layer\.tar$|/layer\.tar$' | while read -r _l; do
+			[ -f "$_imgdir/$_l" ] && printf '%s\t\n' "$_imgdir/$_l"
+		done
+		return 0
+	fi
+	return 1
+}
+
+extract_layer() {
+	# file dest [mediaType]
+	_file=$1
+	_dest=$2
+	_mt=${3:-}
+	mkdir -p "$_dest"
+	_enc=plain
+	case "$_mt" in
+		*zstd*) _enc=zstd ;;
+		*gzip*|*gz*) _enc=gzip ;;
+		*+xz*|*tar.xz*) _enc=xz ;;
+	esac
+	if [ "$_enc" = plain ]; then
+		_magic=$(od -An -tx1 -N4 "$_file" 2>/dev/null | tr -d ' \n')
+		case "$_magic" in
+			1f8b*) _enc=gzip ;;
+			28b52ffd) _enc=zstd ;;
+			fd377a58) _enc=xz ;;
+		esac
+	fi
+	case "$_enc" in
+		gzip)
+			gzip -dc "$_file" | tar -C "$_dest" -xf -
+			;;
+		zstd)
+			command -v zstd >/dev/null 2>&1 || return 1
+			zstd -d -c "$_file" | tar -C "$_dest" -xf -
+			;;
+		xz)
+			command -v xz >/dev/null 2>&1 || return 1
+			xz -d -c "$_file" | tar -C "$_dest" -xf -
+			;;
+		*)
+			tar -C "$_dest" -xf "$_file"
+			;;
+	esac
+}
+
+# Unpack an OCI or Docker-save directory into dest rootfs, layers in order.
+extract_container_image() {
+	_imgdir=$1
+	_dest=$2
+	mkdir -p "$_dest"
+	if [ -d "$_imgdir/etc" ] && { [ -d "$_imgdir/usr" ] || [ -d "$_imgdir/bin" ]; }; then
+		tar -C "$_imgdir" -cf - . | tar -C "$_dest" -xf -
+		return 0
+	fi
+	_list=$(mktemp) || return 1
+	if ! list_image_layers "$_imgdir" > "$_list"; then
+		rm -f "$_list"
+		return 1
+	fi
+	if ! [ -s "$_list" ]; then
+		rm -f "$_list"
+		return 1
+	fi
+	_any=0
+	while IFS="$(printf '\t')" read -r _path _mt || [ -n "${_path:-}" ]; do
+		[ -n "${_path:-}" ] || continue
+		[ -f "$_path" ] || { rm -f "$_list"; return 1; }
+		extract_layer "$_path" "$_dest" "${_mt:-}" || { rm -f "$_list"; return 1; }
+		_any=1
+	done < "$_list"
+	rm -f "$_list"
+	[ "$_any" -eq 1 ] && [ -d "$_dest/etc" ]
+}
+
+
 create_arch() {
 	root=$1
 	name=$2
@@ -426,68 +608,50 @@ create_fedora() {
 	command -v tar >/dev/null 2>&1 || die "tar not found"
 	mkdir -p "$root"
 	_work=$(mktemp -d /tmp/vesper-fedora.XXXXXX) || die "mktemp failed"
-	# Discover the latest Container-Base-Generic image on a current release.
+	_tar=$_work/image.tar.xz
 	_img=""
-	_rel=""
-	# Prefer a recent Fedora; walk downward if a release is missing.
-	for _rel in 43 42 41 44 45 40; do
-		_idx="https://download.fedoraproject.org/pub/fedora/linux/releases/${_rel}/Container/x86_64/images/"
-		_page=$_work/index.html
-		if _fetch "$_idx" "$_page" 2>/dev/null; then
-			_img=$(grep -oE 'Fedora-Container-Base-Generic-[^"<> ]+\.(tar\.xz|tar\.zst|tar\.gz)' "$_page" | head -n1)
-			if [ -n "$_img" ]; then
-				_url="${_idx}${_img}"
-				break
+	_url=""
+	# Optional local image for tests / offline: VESPER_FEDORA_IMAGE=/path/to/*.oci.tar.xz
+	if [ -n "${VESPER_FEDORA_IMAGE:-}" ] && [ -f "$VESPER_FEDORA_IMAGE" ]; then
+		_img=$(basename -- "$VESPER_FEDORA_IMAGE")
+		cp -- "$VESPER_FEDORA_IMAGE" "$_tar" || { rm -rf "$_work"; die "failed to copy Fedora image"; }
+	else
+		# Prefer a recent Fedora; walk downward if a release is missing.
+		# Match Generic-N..., not Generic-Minimal-...
+		_rel=""
+		for _rel in 43 42 41 44 45 40; do
+			_idx="https://download.fedoraproject.org/pub/fedora/linux/releases/${_rel}/Container/x86_64/images/"
+			_page=$_work/index.html
+			if _fetch "$_idx" "$_page" 2>/dev/null; then
+				_img=$(grep -oE 'Fedora-Container-Base-Generic-[0-9][^"<> ]+\.(tar\.xz|tar\.zst|tar\.gz)' "$_page" | head -n1)
+				if [ -n "$_img" ]; then
+					_url="${_idx}${_img}"
+					break
+				fi
 			fi
-		fi
-	done
-	[ -n "${_url:-}" ] || { rm -rf "$_work"; die "could not find a Fedora container base image"; }
-	log "downloading $_img"
-	_fetch "$_url" "$_work/image.tar.xz" || { rm -rf "$_work"; die "Fedora image download failed"; }
+		done
+		[ -n "${_url:-}" ] || { rm -rf "$_work"; die "could not find a Fedora container base image"; }
+		log "downloading $_img"
+		_fetch "$_url" "$_tar" || { rm -rf "$_work"; die "Fedora image download failed"; }
+	fi
 	log "unpacking Fedora container image"
 	mkdir -p "$_work/img"
-	# The official Container-Base tarball is a docker/oci layout (manifest + layers).
-	_tar=$_work/image.tar.xz
+	# Official Container-Base tarball is an OCI archive (index.json + blobs)
+	# or a Docker-save layout (manifest.json + layer.tar).
 	if ! tar -C "$_work/img" -xf "$_tar" 2>/dev/null; then
 		if command -v xz >/dev/null 2>&1; then
 			xz -d -c "$_tar" | tar -C "$_work/img" -xf - || { rm -rf "$_work"; die "fedora image extract failed"; }
+		elif command -v zstd >/dev/null 2>&1; then
+			zstd -d -c "$_tar" | tar -C "$_work/img" -xf - || { rm -rf "$_work"; die "fedora image extract failed"; }
 		else
 			rm -rf "$_work"
 			die "fedora image extract failed"
 		fi
 	fi
-	# If this already looks like a rootfs, use it.
-	if [ -d "$_work/img/etc" ] && [ -d "$_work/img/usr" -o -d "$_work/img/bin" ]; then
-		tar -C "$_work/img" -cf - . | tar -C "$root" -xf -
+	if ! extract_container_image "$_work/img" "$root"; then
 		rm -rf "$_work"
-		return 0
+		die "unrecognized Fedora image layout (need OCI index.json + layer blobs, or a Docker manifest / layer.tar)"
 	fi
-	# Docker save / Fedora image layout: layer tarballs.
-	_layers=""
-	if [ -f "$_work/img/manifest.json" ]; then
-		# layers listed as "<id>/layer.tar"
-		_layers=$(tr ',[]"' '\n' < "$_work/img/manifest.json" | grep -E 'layer\.tar|sha256:' || true)
-	fi
-	# Extract every layer.tar in order (overlay style).
-	_found=0
-	# Prefer manifest order via a simple python/awk-free walk: extract all layer.tar
-	for _l in "$_work/img"/*/layer.tar "$_work/img"/[0-9a-f]* "$_work/img"/*.tar; do
-		[ -e "$_l" ] || continue
-		if [ -f "$_l" ]; then
-			case "$_l" in
-				*manifest*|*repositories*) continue ;;
-			esac
-			tar -C "$root" -xf "$_l" 2>/dev/null && _found=1
-		fi
-	done
-	if [ "$_found" -eq 0 ]; then
-		# Some Fedora images wrap a rootfs.tar
-		_rf=$(find "$_work/img" -name 'rootfs.tar*' -o -name 'layer.tar' | head -n1)
-		if [ -n "$_rf" ]; then
-			tar -C "$root" -xf "$_rf" && _found=1
-		fi
-	fi
-	[ "$_found" -eq 1 ] && [ -d "$root/etc" ] || { rm -rf "$_work" "$root"; die "unrecognized Fedora image layout"; }
 	rm -rf "$_work"
 }
 

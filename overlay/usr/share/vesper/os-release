@@ -1,9 +1,9 @@
 NAME="VesperOS"
-PRETTY_NAME="VesperOS 3.0.1 (Alpine-based)"
+PRETTY_NAME="VesperOS 3.0.2 (Alpine-based)"
 ID=vesperos
 ID_LIKE=alpine
-VERSION="3.0.1"
-VERSION_ID="3.0.1"
+VERSION="3.0.2"
+VERSION_ID="3.0.2"
 BUILD_ID="2026.12.01"
 ANSI_COLOR="0;36"
 VARIANT="Live"
