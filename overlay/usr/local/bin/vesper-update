@@ -4,7 +4,7 @@
 # without repartitioning, formatting, or touching user data.
 set -eu
 
-SCRIPT_VERSION="4.0.0-beta6"
+SCRIPT_VERSION="4.0.0-beta7"
 STABLE_REPO="rawanaljarazi-create/vesper-os"
 BETA_REPO="rawanaljarazi-create/vesper-os-beta"
 CHANNEL_FILE="${VESPER_UPDATE_CHANNEL_FILE:-/etc/vesper/update-channel}"
@@ -181,7 +181,7 @@ norm_ver() {
 	printf '%s\n' "$1" | sed 's/^[vV]//'
 }
 
-# Split "4.0.0-beta6" into dotted core (4.0.0) and suffix (preview1).
+# Split "4.0.0-beta7" into dotted core (4.0.0) and suffix (preview1).
 ver_core() {
 	printf '%s\n' "$(norm_ver "$1")" | sed 's/[^0-9.].*//'
 }
@@ -207,7 +207,7 @@ ver_pre_num() {
 }
 
 # Return 0 if $1 is older than $2 (leading v ignored).
-# 4.0.0-preview1 < 4.0.0-beta2 < 4.0.0-beta3 < 4.0.0-beta4 < 4.0.0-beta5 < 4.0.0-beta6 < 4.0.0 < 4.0.1
+# 4.0.0-preview1 < 4.0.0-beta2 < 4.0.0-beta3 < 4.0.0-beta4 < 4.0.0-beta5 < 4.0.0-beta6 < 4.0.0-beta7 < 4.0.0 < 4.0.1
 ver_lt() {
 	_a=$(norm_ver "$1")
 	_b=$(norm_ver "$2")

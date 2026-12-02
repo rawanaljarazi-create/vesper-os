@@ -699,7 +699,7 @@ def window_containers():
     def do_start(_b):
         n = need_name()
         if n:
-            run_admin(["start", n, "--yes"] if hs_chk.get_active() else ["start", n], f"Starting {n}")
+            run_admin(["start", "--yes", n] if hs_chk.get_active() else ["start", n], f"Starting {n}")
 
     def do_hotswap_toggle(_b):
         n = machine()
@@ -745,10 +745,25 @@ def window_containers():
         def work():
             GLib.idle_add(set_status, f"Entering {n} (hotswap)")
             run_cmd(admin_cmd(["vesper-ctl", "container", "hotswap", n, "on"]), timeout=30)
-            rc, out = run_cmd(
-                admin_cmd(["vesper-ctl", "container", "start", n, "--yes"]),
-                timeout=600,
-            )
+            # --yes must precede or follow the name (start accepts both).
+            # Detach (new session) so greetd stopping / the GUI exiting cannot
+            # kill the hotswap supervisor.
+            cmd = admin_cmd(["vesper-ctl", "container", "start", "--yes", n])
+            try:
+                p = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    start_new_session=True,
+                    close_fds=True,
+                )
+                out, _ = p.communicate(timeout=20)
+                rc = p.returncode
+            except subprocess.TimeoutExpired:
+                out, rc = "", 0
+            except OSError as e:
+                out, rc = str(e), 1
             GLib.idle_add(append, (out or "") + "\n")
             GLib.idle_add(
                 set_status,

@@ -1,5 +1,18 @@
 # VesperOS 4.0 handoff
 
+## 4.0.0-beta7 (2 Dec 2026, Asia/Amman)
+
+Only this fix, published on the beta repo as a normal (non-prerelease) release,
+`v4.0.0-beta7`. The Containers GUI confirmed hotswap, then called
+`start <name> --yes`, but `start` only parsed flags before the name, so it
+still demanded a TTY confirmation and failed.
+
+- `start` now accepts `--yes` before or after the name.
+- After the GUI dialog, start is run with `--yes` in a new session (`setsid`)
+  so the hotswap supervisor survives greetd stopping.
+
+ISO SHA256: `6ef29bebee878576a9a23ecfbcbc03cd6e0fb35659dea264fbd0ccf470bcf506`  `vesperos-4.0.0-beta7-x86_64.iso`.
+
 ## 4.0.0-beta6 (2 Dec 2026, Asia/Amman)
 
 TTY-only hotswap, published on the beta repo as a normal (non-prerelease)

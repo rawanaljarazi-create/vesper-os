@@ -12,7 +12,7 @@ if [ -z "$VER" ] && [ -f /etc/os-release ]; then
 	. /etc/os-release
 	VER=${VERSION_ID:-}
 fi
-VER=${VER:-4.0.0-beta6}
+VER=${VER:-4.0.0-beta7}
 
 is_live_system() {
 	[ -e /run/vesper-live ] || [ -d /media/vesper-iso/live ] || [ -d /.live ]

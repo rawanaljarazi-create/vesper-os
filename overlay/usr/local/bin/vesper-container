@@ -1437,6 +1437,7 @@ cmd_hotswap() {
 cmd_start() {
 	_net=""
 	_yes=0
+	name=""
 	while [ $# -gt 0 ]; do
 		case "$1" in
 			--net|--network)
@@ -1448,10 +1449,15 @@ cmd_start() {
 			--private-network) _net=private; shift ;;
 			--yes|-y) _yes=1; shift ;;
 			-*) die "unknown option: $1" ;;
-			*) break ;;
+			*)
+				if [ -n "$name" ]; then
+					die "unexpected argument: $1"
+				fi
+				name=$1
+				shift
+				;;
 		esac
 	done
-	name=${1:-}
 	[ -n "$name" ] || die "usage: start <name> [--net shared|private] [--yes]"
 	valid_name "$name" || die "invalid machine name: $name"
 	root=$(root_of "$name")

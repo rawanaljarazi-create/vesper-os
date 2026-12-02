@@ -26,14 +26,16 @@ See [Releases](https://github.com/rawanaljarazi-create/vesper-os-beta/releases).
 
 ## Current beta
 
-**[VesperOS 4.0.0-beta6](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-beta6)**
-(`vesperos-4.0.0-beta6-x86_64.iso`, ~672 MiB)
+**[VesperOS 4.0.0-beta7](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-beta7)**
+(`vesperos-4.0.0-beta7-x86_64.iso`, ~672 MiB)
 
 ```
-5a3334ec2c4833f90a50953e0bc26d9573711c89d0e0cc4c742ba8c7bc346a7c  vesperos-4.0.0-beta6-x86_64.iso
+6ef29bebee878576a9a23ecfbcbc03cd6e0fb35659dea264fbd0ccf470bcf506  vesperos-4.0.0-beta7-x86_64.iso
 ```
 
 ## Changelog
+
+**[4.0.0-beta7](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-beta7)** — After the Containers GUI confirm dialog, hotswap start now honors `--yes` (`start <name> --yes` was previously ignored) and is launched in a new session so stopping greetd cannot kill it.
 
 **[4.0.0-beta6](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-beta6)** — TTY hotswap: `create --hotswap` or `hotswap on` makes `start` stop the host Hyprland session, switch to a free VT, and boot the container's own init as a TTY login (vesper-nspawn, OpenRC on the host unchanged). When the container exits or fails to boot, the host session is restored. Escape: Ctrl+Alt+F2, then `doas vesper-ctl container stop <name>`. Existing machines default to off. The Containers GUI has a Hotswap toggle and an Enter (hotswap) action with a confirm dialog. Desktop-mode hotswap is deferred to 4.0 final.
 
