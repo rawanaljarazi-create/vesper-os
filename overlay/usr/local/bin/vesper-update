@@ -4,7 +4,7 @@
 # without repartitioning, formatting, or touching user data.
 set -eu
 
-SCRIPT_VERSION="3.0.4"
+SCRIPT_VERSION="3.0.5"
 REPO="${VESPER_UPDATE_REPO:-rawanaljarazi-create/vesper-os}"
 API_URL="https://api.github.com/repos/${REPO}/releases/latest"
 UA="vesper-update/${SCRIPT_VERSION}"

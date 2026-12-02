@@ -239,20 +239,10 @@ stage2() {
 		fi
 	fi
 
-	# Drop to a container user if requested.
+	# Resolve -u/--user to numeric ids from the *guest* passwd/group.
+	# Do not depend on guest `su` (Fedora Container-Base does not ship it).
 	if [ -n "${USER_SPEC:-}" ]; then
-		if [ -x "$ROOT/usr/bin/su" ] || [ -x "$ROOT/bin/su" ]; then
-			_su=/bin/su
-			[ -x "$ROOT/usr/bin/su" ] && _su=/usr/bin/su
-			# Build a single command string for su -c
-			_cmdstr=""
-			for _a in "$@"; do
-				# POSIX-ish single-quote escape
-				_q=$(printf "%s" "$_a" | sed "s/'/'\\\\''/g")
-				_cmdstr="$_cmdstr '$_q'"
-			done
-			set -- "$_su" -s /bin/sh -c "export container=vesper-nspawn; cd /; exec $_cmdstr" "$USER_SPEC"
-		fi
+		resolve_guest_user "$USER_SPEC" || die "no such user in container: $USER_SPEC"
 	fi
 
 	cd "$ROOT" || die "cannot cd $ROOT"
@@ -467,34 +457,110 @@ mask_host_unsafe_units() {
 	done
 }
 
+# Map USER_SPEC (name or uid) to credentials from the guest's passwd/group.
+# Also include GIDs of bound /dev/dri nodes so the user can open the GPU.
+resolve_guest_user() {
+	_spec=$1
+	_line=""
+	case "$_spec" in
+		*[!0-9]*)
+			_line=$(awk -F: -v n="$_spec" '$1==n{print; exit}' "$ROOT/etc/passwd")
+			;;
+		*)
+			_line=$(awk -F: -v u="$_spec" '$3==u{print; exit}' "$ROOT/etc/passwd")
+			;;
+	esac
+	[ -n "$_line" ] || return 1
+	GUEST_NAME=$(printf '%s\n' "$_line" | awk -F: '{print $1}')
+	GUEST_UID=$(printf '%s\n' "$_line" | awk -F: '{print $3}')
+	GUEST_GID=$(printf '%s\n' "$_line" | awk -F: '{print $4}')
+	GUEST_HOME=$(printf '%s\n' "$_line" | awk -F: '{print $6}')
+	GUEST_SHELL=$(printf '%s\n' "$_line" | awk -F: '{print $7}')
+	[ -n "$GUEST_HOME" ] || GUEST_HOME=/
+	[ -n "$GUEST_SHELL" ] || GUEST_SHELL=/bin/sh
+	GUEST_GROUPS=$GUEST_GID
+	_add_gid() {
+		case ",$GUEST_GROUPS," in
+			*",$1,"*) ;;
+			*) GUEST_GROUPS=$GUEST_GROUPS,$1 ;;
+		esac
+	}
+	# shellcheck disable=SC2162
+	while IFS=: read -r _gn _ _gg _gm; do
+		[ -n "$_gg" ] || continue
+		case ",${_gm}," in
+			*",$GUEST_NAME,"*) _add_gid "$_gg" ;;
+		esac
+	done < "$ROOT/etc/group"
+	if [ -d "$ROOT/dev/dri" ]; then
+		for _n in "$ROOT/dev/dri"/*; do
+			[ -e "$_n" ] || continue
+			_dg=$(stat -c '%g' "$_n" 2>/dev/null) || continue
+			[ -n "$_dg" ] && _add_gid "$_dg"
+		done
+	fi
+}
+
 # systemd requires PID 1 to have container= set in its environment.
+# vesper-enter pivot_roots into $ROOT (so the guest is not a chroot —
+# unprivileged clone(CLONE_NEWUSER) is EPERM inside a chroot), drops
+# host-dangerous capabilities, and setuids if GUEST_UID is set.
 exec_guest() {
 	export container=vesper-nspawn
 	export container_uuid="${container_uuid:-}"
+	if [ -n "${GUEST_UID:-}" ]; then
+		export USER="$GUEST_NAME" LOGNAME="$GUEST_NAME"
+		export HOME="$GUEST_HOME" SHELL="$GUEST_SHELL"
+	fi
 	_env=""
 	if [ -x "$ROOT/usr/bin/env" ]; then
 		_env=/usr/bin/env
 	elif [ -x "$ROOT/bin/env" ]; then
 		_env=/bin/env
 	fi
-	_sp=""
-	if command -v setpriv >/dev/null 2>&1; then
-		_sp=$(command -v setpriv)
-	fi
-	# Drop caps that can reboot the host, load modules, poke raw I/O,
-	# create device nodes, or reconfigure the shared host network.
-	_caps="-sys_boot,-sys_module,-sys_rawio,-sys_time,-syslog,-mknod,-mac_admin,-mac_override,-net_admin,-bpf,-perfmon"
-	if [ -n "$_sp" ]; then
-		if [ -n "$_env" ]; then
-			exec "$_sp" --bounding-set="$_caps" --inh-caps="$_caps" --no-new-privs -- chroot "$ROOT" "$_env" container=vesper-nspawn container_uuid="${container_uuid:-}" "$@"
+	_enter=""
+	_me=$(command -v "$0" 2>/dev/null || printf '%s' "$0")
+	_dir=$(CDPATH= cd -- "$(dirname -- "$_me")" && pwd)
+	for _c in \
+		/usr/local/libexec/vesper-enter \
+		"$_dir/../libexec/vesper-enter" \
+		"$_dir/vesper-enter"
+	do
+		if [ -x "$_c" ]; then
+			_enter=$_c
+			break
 		fi
-		exec "$_sp" --bounding-set="$_caps" --inh-caps="$_caps" --no-new-privs -- chroot "$ROOT" "$@"
+	done
+	[ -n "$_enter" ] || die "vesper-enter not found (expected /usr/local/libexec/vesper-enter)"
+
+	# Always drop caps that can reboot the host or load modules.
+	# For a booted (root) systemd guest, also drop net_admin/mknod so the
+	# guest cannot reconfigure the shared host network or create devices.
+	# For `run` as a regular user, leave net_admin/mknod in the bounding
+	# set so Firefox/Chromium sandboxes can create a user+net namespace.
+	# Do not set no_new_privs on `run`: that makes clone(CLONE_NEWUSER)
+	# fail with EPERM on some kernels.
+	if [ "${BOOT:-0}" -eq 1 ]; then
+		_caps="sys_boot,sys_module,sys_rawio,sys_time,syslog,mknod,mac_admin,mac_override,net_admin,bpf,perfmon"
+		_nnp=1
+	else
+		_caps="sys_boot,sys_module,sys_rawio,sys_time,syslog,mac_admin,mac_override"
+		_nnp=0
 	fi
+	_opts="--root $ROOT --drop-caps $_caps"
+	[ "$_nnp" -eq 1 ] && _opts="$_opts --no-new-privs"
+	if [ -n "${GUEST_UID:-}" ]; then
+		_opts="$_opts --uid $GUEST_UID --gid ${GUEST_GID:-$GUEST_UID}"
+		[ -n "${GUEST_GROUPS:-}" ] && _opts="$_opts --groups $GUEST_GROUPS"
+	fi
+	# shellcheck disable=SC2086
 	if [ -n "$_env" ]; then
-		exec chroot "$ROOT" "$_env" container=vesper-nspawn container_uuid="${container_uuid:-}" "$@"
+		exec "$_enter" $_opts -- "$_env" container=vesper-nspawn container_uuid="${container_uuid:-}" "$@"
 	fi
-	exec chroot "$ROOT" "$@"
+	# shellcheck disable=SC2086
+	exec "$_enter" $_opts -- "$@"
 }
+
 
 
 if [ "${1:-}" = "--stage2" ]; then

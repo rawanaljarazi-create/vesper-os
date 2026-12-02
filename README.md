@@ -15,7 +15,7 @@ A custom **Alpine Linux** live (and installable) system with a clean, minimal
 - Default user: `vesper` / `vesper` (root is also `vesper`)
 - Hostname: `vesper` — timezone defaults to **Asia/Amman** (configurable during install)
 - Hardware support: `amdgpu` + Mesa, AMD microcode (`/boot/amd-ucode.img`), and Realtek Wi-Fi/BT firmware included out of the box
-- Current release: **[VesperOS 3.0.4](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.4)** (hybrid BIOS+UEFI x86_64 ISO, ~672 MiB)
+- Current release: **[VesperOS 3.0.5](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.5)** (hybrid BIOS+UEFI x86_64 ISO, ~672 MiB)
 
 ## System requirements
 
@@ -40,14 +40,14 @@ A custom **Alpine Linux** live (and installable) system with a clean, minimal
 
 ## Flash the ISO to a USB stick
 
-Download **[VesperOS 3.0.4](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.4)**
-(`vesperos-3.0.4-x86_64.iso`, ~672 MiB) and its SHA256 checksum. SHA256:
+Download **[VesperOS 3.0.5](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.5)**
+(`vesperos-3.0.5-x86_64.iso`, ~672 MiB) and its SHA256 checksum. SHA256:
 
 ```
-1864bcaa8181468b87d3a65ee0039ba865539d9462ea06fa1bedb5599a465c18  vesperos-3.0.4-x86_64.iso
+63b6d392a13f66943baba9f73342f833f6bae5ee150bc40f752c616a6bcfd769  vesperos-3.0.5-x86_64.iso
 ```
 
-Verify with `sha256sum -c vesperos-3.0.4-x86_64.iso.sha256`. Newer builds, when
+Verify with `sha256sum -c vesperos-3.0.5-x86_64.iso.sha256`. Newer builds, when
 published, appear under
 [Releases](https://github.com/rawanaljarazi-create/vesper-os/releases).
 The ISO boots on firmware with Secure Boot disabled; it does not ship a
@@ -148,8 +148,8 @@ guests follow the host DNS and timezone (`resolv.conf` and `localtime`).
 vesper-ctl container create mybox alpine    # also: debian, ubuntu, arch, fedora
 vesper-ctl container list
 vesper-ctl container start mybox            # boot the guest's own init
-vesper-ctl container shell mybox
-vesper-ctl container run mybox firefox      # GUI app on the Hyprland desktop
+vesper-ctl container shell mybox            # root; add --user to match the host uid
+vesper-ctl container run mybox firefox      # GUI app as the host user, on Hyprland
 vesper-ctl container stop mybox
 vesper-ctl container remove mybox           # asks for confirmation
 ```
@@ -159,9 +159,12 @@ and Arch/Fedora from official rootfs / container images. `start` runs the
 guest init (`/sbin/init` or systemd inside the machine). Guest console output
 is logged to `/var/log/vesper/containers/<name>.log`. `list` is readable
 without a password and shows `running`, `in use` (a one-off shell on a stopped
-machine), or `stopped`. `run` bind-mounts the
+machine), or `stopped`. `run` starts the app as a non-root guest user whose
+uid matches the host user (created on first run if needed, and added to
+`video`/`audio`/`render` when those groups exist). It bind-mounts the
 Wayland socket, `XDG_RUNTIME_DIR`, PipeWire/Pulse sockets, `/dev/dri`, and
-`/tmp/.X11-unix` so apps appear on the desktop with sound. Container commands
+`/tmp/.X11-unix` so apps appear on the desktop with sound. `shell` is root
+by default; pass `--user` to enter as that guest user. Container commands
 are passwordless for `wheel` (`permit nopass` on `vesper-container` and
 `vesper-nspawn`); other `doas` commands cache the password for a few minutes
 (`persist`).
@@ -212,7 +215,7 @@ Preview without writing: `vesper-ctl install --dry-run` or
 
 ## Updating
 
-On an installed VesperOS system, update in place to 3.0.4 (or later) without
+On an installed VesperOS system, update in place to 3.0.5 (or later) without
 erasing the disk. User files, accounts, network settings, and the disk layout
 are preserved (including BIOS installs — an update does not convert to UEFI).
 
@@ -235,6 +238,8 @@ stage/       temporary rootfs / squashfs (safe to delete after a build)
 ```
 
 ## Changelog
+
+**[3.0.5](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.5)** — `container run` starts GUI apps as a non-root guest user matching the host uid, and allows nested user namespaces so Firefox/Chromium sandboxes work. `shell` stays root; pass `--user` to enter as that account. The 3.0.4 host-isolation guarantees are unchanged.
 
 **[3.0.4](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.4)** — Isolate systemd guests from the host: private `/dev` (console is a pty, not the host console), read-only `/sys` and `/proc/sys`, a delegated cgroup namespace, `container=vesper-nspawn` on PID 1, and runtime masks for udev, logind, getty, and networkd. Guest reboot/poweroff cannot take down the host.
 

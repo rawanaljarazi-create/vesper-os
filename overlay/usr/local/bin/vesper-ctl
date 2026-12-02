@@ -1,5 +1,5 @@
 #!/bin/sh
-# vesper-ctl — system utility for VesperOS 3.0.4
+# vesper-ctl — system utility for VesperOS 3.0.5
 set -eu
 
 usage() {
@@ -22,7 +22,7 @@ vesper-ctl — VesperOS control
   vesper-ctl container create <name> [alpine|debian|ubuntu|arch|fedora]
   vesper-ctl container list       list machines in /var/lib/machines
   vesper-ctl container start <name>
-  vesper-ctl container shell <name>
+  vesper-ctl container shell <name> [--user [name]]
   vesper-ctl container run <name> <app> [args...]
   vesper-ctl container stop <name>
   vesper-ctl container remove <name>
@@ -35,7 +35,7 @@ cmd_version() {
 		. /etc/os-release
 		printf '%s\n' "${VERSION_ID:-${VERSION:-unknown}}"
 	else
-		printf '3.0.4\n'
+		printf '3.0.5\n'
 	fi
 }
 
@@ -77,7 +77,7 @@ cmd_info() {
 		. /etc/os-release
 		echo "$PRETTY_NAME"
 	else
-		echo "VesperOS 3.0.4 (Alpine-based)"
+		echo "VesperOS 3.0.5 (Alpine-based)"
 	fi
 	echo "Hostname : $(hostname 2>/dev/null || echo vesper)"
 	echo "Kernel   : $(uname -srm)"

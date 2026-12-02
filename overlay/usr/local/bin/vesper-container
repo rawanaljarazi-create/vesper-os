@@ -17,7 +17,7 @@ vesper-ctl container — containers on VesperOS
   vesper-ctl container create <name> [alpine|debian|ubuntu|arch|fedora]
   vesper-ctl container list
   vesper-ctl container start <name>
-  vesper-ctl container shell <name>
+  vesper-ctl container shell <name> [--user [name]]
   vesper-ctl container run <name> <app> [args...]
   vesper-ctl container stop <name>
   vesper-ctl container remove <name>
@@ -25,6 +25,8 @@ vesper-ctl container — containers on VesperOS
 Machines live in /var/lib/machines. The host network is shared.
 start boots the guest's own init (OpenRC or systemd). run launches a
 graphical app on the Hyprland desktop (Wayland, X11, PipeWire, /dev/dri).
+run starts the app as a non-root guest user matching the host uid (default 1000).
+shell is root by default; pass --user to enter as that guest user.
 USAGE
 }
 
@@ -217,21 +219,96 @@ read_meta_distro() {
 	fi
 }
 
-ensure_user() {
-	# Create a vesper user (uid 1000 if free) so GUI apps can match the host user.
+# Add $2 (login) to group $3 in $1/etc/group if that group exists.
+_add_user_to_group() {
 	_r=$1
+	_login=$2
+	_gname=$3
+	_gf="$_r/etc/group"
+	[ -f "$_gf" ] || return 0
+	grep -q "^${_gname}:" "$_gf" || return 0
+	# Idempotent edit. (awk's END would clobber an earlier `exit 1`.)
+	awk -F: -v g="$_gname" -v u="$_login" 'BEGIN{OFS=FS}
+		$1==g {
+			already=0
+			n=split($4, a, ",")
+			for (i=1;i<=n;i++) if (a[i]==u && a[i]!="") already=1
+			if (!already) {
+				if ($4=="") $4=u
+				else $4=$4","u
+			}
+		}
+		{print}
+	' "$_gf" > "$_gf.new" && mv "$_gf.new" "$_gf"
+}
+
+# Ensure a guest user exists with this uid/gid, named after the host user
+# when creating a new account. Prints the login used (existing uid wins).
+ensure_run_user() {
+	_r=$1
+	_uid=$2
+	_gid=${3:-$_uid}
+	_name=${4:-vesper}
 	[ -d "$_r" ] || return 0
-	if [ -x "$_r/usr/sbin/adduser" ] || [ -x "$_r/sbin/adduser" ] || [ -x "$_r/usr/sbin/useradd" ] || [ -x "$_r/usr/bin/useradd" ]; then
-		if ! grep -q '^vesper:' "$_r/etc/passwd" 2>/dev/null; then
-			if grep -q ':1000:' "$_r/etc/passwd" 2>/dev/null; then
-				chroot "$_r" adduser -D -s /bin/sh vesper 2>/dev/null \
-					|| chroot "$_r" useradd -m -s /bin/bash vesper 2>/dev/null || true
-			else
-				chroot "$_r" adduser -D -u 1000 -s /bin/sh vesper 2>/dev/null \
-					|| chroot "$_r" useradd -m -u 1000 -s /bin/bash vesper 2>/dev/null || true
+	[ -n "$_uid" ] || return 0
+	case "$_name" in
+		""|*[!a-zA-Z0-9_.-]*) _name=vesper ;;
+	esac
+	_login=$(awk -F: -v u="$_uid" '$3==u{print $1; exit}' "$_r/etc/passwd" 2>/dev/null || true)
+	if [ -z "$_login" ]; then
+		# Create the group if this gid is free.
+		if ! awk -F: -v g="$_gid" '$3==g{found=1} END{exit !found}' "$_r/etc/group" 2>/dev/null; then
+			if ! awk -F: -v n="$_name" '$1==n{found=1} END{exit !found}' "$_r/etc/group" 2>/dev/null; then
+				chroot "$_r" groupadd -g "$_gid" "$_name" 2>/dev/null \
+					|| chroot "$_r" addgroup -g "$_gid" "$_name" 2>/dev/null \
+					|| printf '%s:x:%s:\n' "$_name" "$_gid" >> "$_r/etc/group"
 			fi
 		fi
+		_shell=/bin/sh
+		[ -x "$_r/bin/bash" ] && _shell=/bin/bash
+		chroot "$_r" useradd -m -u "$_uid" -g "$_gid" -s "$_shell" "$_name" 2>/dev/null \
+			|| chroot "$_r" adduser -D -u "$_uid" -G "$_name" -s "$_shell" "$_name" 2>/dev/null \
+			|| {
+				# Fallback: write passwd/shadow and a home dir.
+				printf '%s:x:%s:%s::/home/%s:%s\n' "$_name" "$_uid" "$_gid" "$_name" "$_shell" >> "$_r/etc/passwd"
+				if [ -f "$_r/etc/shadow" ] && ! grep -q "^${_name}:" "$_r/etc/shadow"; then
+					printf '%s:!:0:0:99999:7:::\n' "$_name" >> "$_r/etc/shadow"
+				fi
+			}
+		_login=$_name
 	fi
+	_home=$(awk -F: -v n="$_login" '$1==n{print $6; exit}' "$_r/etc/passwd")
+	[ -n "$_home" ] || _home=/home/$_login
+	mkdir -p "$_r$_home"
+	chown "$_uid:$_gid" "$_r$_home" 2>/dev/null || true
+	for _g in video audio render; do
+		_add_user_to_group "$_r" "$_login" "$_g"
+	done
+	printf '%s\n' "$_login"
+}
+
+ensure_user() {
+	# Create-time default: a vesper user at uid 1000 if that uid is free.
+	ensure_run_user "$1" 1000 1000 vesper >/dev/null
+}
+
+# Resolve the invoking host user when already running as root (doas/sudo).
+host_caller() {
+	# Sets HOST_UID, HOST_GID, HOST_USER if still empty.
+	if [ -z "${HOST_UID:-}" ]; then
+		if [ -n "${SUDO_UID:-}" ]; then
+			HOST_UID=$SUDO_UID
+			[ -n "${SUDO_GID:-}" ] && HOST_GID=$SUDO_GID
+			[ -n "${SUDO_USER:-}" ] && HOST_USER=$SUDO_USER
+		elif [ -n "${DOAS_USER:-}" ]; then
+			HOST_USER=$DOAS_USER
+			HOST_UID=$(id -u "$DOAS_USER" 2>/dev/null || true)
+			HOST_GID=$(id -g "$DOAS_USER" 2>/dev/null || true)
+		fi
+	fi
+	[ -n "${HOST_UID:-}" ] || HOST_UID=1000
+	[ -n "${HOST_GID:-}" ] || HOST_GID=$HOST_UID
+	[ -n "${HOST_USER:-}" ] || HOST_USER=vesper
 }
 
 setup_common() {
@@ -770,10 +847,34 @@ cmd_stop() {
 
 cmd_shell() {
 	name=${1:-}
-	[ -n "$name" ] || die "usage: shell <name>"
+	[ -n "$name" ] || die "usage: shell <name> [--user [name]]"
+	shift 2>/dev/null || true
+	_as_user=""
+	_want_user=0
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--user|-u)
+				_want_user=1
+				if [ $# -ge 2 ] && [ "${2#-}" = "$2" ] && [ -n "${2:-}" ]; then
+					_as_user=$2
+					shift 2
+				else
+					shift
+				fi
+				;;
+			--user=*) _want_user=1; _as_user=${1#*=}; shift ;;
+			*) break ;;
+		esac
+	done
 	valid_name "$name" || die "invalid machine name: $name"
 	root=$(root_of "$name")
 	[ -d "$root" ] || die "no such machine: $name"
+	if [ "$_want_user" -eq 1 ]; then
+		HOST_UID=""; HOST_GID=""; HOST_USER="$_as_user"
+		host_caller
+		[ -n "$_as_user" ] && HOST_USER=$_as_user
+		_as_user=$(ensure_run_user "$root" "$HOST_UID" "$HOST_GID" "$HOST_USER")
+	fi
 	_sh=/bin/sh
 	[ -x "$root/bin/bash" ] && _sh=/bin/bash
 	[ -x "$root/bin/ash" ] && _sh=/bin/ash
@@ -782,6 +883,20 @@ cmd_shell() {
 		[ -n "$_init" ] || die "could not find pid 1 for $name"
 		command -v nsenter >/dev/null 2>&1 || die "nsenter not found"
 		# Join the running machine (shared host network already).
+		if [ -n "$_as_user" ]; then
+			_uid=$(awk -F: -v n="$_as_user" '$1==n{print $3; exit}' "$root/etc/passwd")
+			_gid=$(awk -F: -v n="$_as_user" '$1==n{print $4; exit}' "$root/etc/passwd")
+			_home=$(awk -F: -v n="$_as_user" '$1==n{print $6; exit}' "$root/etc/passwd")
+			[ -n "$_uid" ] || die "no such user in container: $_as_user"
+			# setpriv is a host binary; apply it before nsenter --root.
+			_sp=$(command -v setpriv 2>/dev/null || true)
+			if [ -n "$_sp" ]; then
+				exec nsenter -t "$_init" -m -u -i -p -- "$_sp" \
+					--reuid="$_uid" --regid="$_gid" --init-groups -- \
+					chroot "/proc/$_init/root" env HOME="${_home:-/}" USER="$_as_user" LOGNAME="$_as_user" \
+					"$_sh" -l
+			fi
+		fi
 		exec nsenter -t "$_init" -m -u -i -p --root="/proc/$_init/root" --wd=/ "$_sh" -l
 	fi
 	# One-off session: mark "in use" so list is accurate while the user is inside.
@@ -790,6 +905,9 @@ cmd_shell() {
 	_pf=$(pid_of "$name")
 	write_state "$name" "" "" "$root" session
 	# nspawn writes the unshare pid just before exec; load_state merges it.
+	if [ -n "$_as_user" ]; then
+		exec "$NSPAWN" -D "$root" -M "$name" --pid-file "$_pf" -u "$_as_user" "$_sh" -l
+	fi
 	exec "$NSPAWN" -D "$root" -M "$name" --pid-file "$_pf" "$_sh" -l
 }
 
@@ -798,12 +916,16 @@ cmd_run() {
 	shift 2>/dev/null || true
 	# Host env may have been forwarded after elevation:
 	HOST_UID=""
+	HOST_GID=""
+	HOST_USER=""
 	HOST_RUNTIME=""
 	HOST_WAYLAND=""
 	HOST_DISPLAY=""
 	while [ $# -gt 0 ]; do
 		case "$1" in
 			--host-uid) HOST_UID=$2; shift 2 ;;
+			--host-gid) HOST_GID=$2; shift 2 ;;
+			--host-user) HOST_USER=$2; shift 2 ;;
 			--host-runtime) HOST_RUNTIME=$2; shift 2 ;;
 			--host-wayland) HOST_WAYLAND=$2; shift 2 ;;
 			--host-display) HOST_DISPLAY=$2; shift 2 ;;
@@ -812,6 +934,7 @@ cmd_run() {
 			*) break ;;
 		esac
 	done
+	host_caller
 	[ -n "$name" ] || die "usage: run <name> <app> [args...]"
 	valid_name "$name" || die "invalid machine name: $name"
 	root=$(root_of "$name")
@@ -834,17 +957,12 @@ cmd_run() {
 	[ -d /tmp/.X11-unix ] && _binds="$_binds --bind /tmp/.X11-unix"
 	[ -n "$_dp" ] && _envs="$_envs -E DISPLAY=$_dp"
 	[ -d /dev/dri ] && _binds="$_binds --bind /dev/dri"
-	_user=""
-	if [ -n "$HOST_UID" ] && grep -q ":$HOST_UID:" "$root/etc/passwd" 2>/dev/null; then
-		_user=$(awk -F: -v u="$HOST_UID" '$3==u{print $1; exit}' "$root/etc/passwd")
-	elif grep -q '^vesper:' "$root/etc/passwd" 2>/dev/null; then
-		_user=vesper
-	fi
+	_user=$(ensure_run_user "$root" "$HOST_UID" "$HOST_GID" "$HOST_USER")
+	[ -n "$_user" ] || die "could not create a guest user for uid $HOST_UID"
+	_home=$(awk -F: -v n="$_user" '$1==n{print $6; exit}' "$root/etc/passwd")
+	[ -n "$_home" ] && _envs="$_envs -E HOME=$_home -E USER=$_user -E LOGNAME=$_user"
 	# shellcheck disable=SC2086
-	if [ -n "$_user" ]; then
-		exec "$NSPAWN" -D "$root" -M "$name" -u "$_user" $_binds $_envs "$@"
-	fi
-	exec "$NSPAWN" -D "$root" -M "$name" $_binds $_envs "$@"
+	exec "$NSPAWN" -D "$root" -M "$name" -u "$_user" $_binds $_envs "$@"
 }
 
 cmd_remove() {
@@ -895,10 +1013,10 @@ if [ "$CMD" = run ] && [ "$(id -u)" -ne 0 ]; then
 	shift 2>/dev/null || true
 	shift 2>/dev/null || true
 	# remaining: app + args
-	_fwd="run ${name:-} --host-uid=$(id -u) --host-runtime=${XDG_RUNTIME_DIR:-} --host-wayland=${WAYLAND_DISPLAY:-} --host-display=${DISPLAY:-} --"
-	# Rebuild and elevate with the forwarded flags.
+	# Rebuild and elevate with the forwarded flags (doas clears the environment).
 	# shellcheck disable=SC2086
-	set -- run "$name" --host-uid "$(id -u)" --host-runtime "${XDG_RUNTIME_DIR:-}" \
+	set -- run "$name" --host-uid "$(id -u)" --host-gid "$(id -g)" --host-user "$(id -un)" \
+		--host-runtime "${XDG_RUNTIME_DIR:-}" \
 		--host-wayland "${WAYLAND_DISPLAY:-}" --host-display "${DISPLAY:-}" -- "$@"
 	need_root "$@"
 fi
