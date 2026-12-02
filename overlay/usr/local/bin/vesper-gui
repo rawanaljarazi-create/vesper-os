@@ -637,9 +637,14 @@ def window_containers():
     dist_e.set_placeholder_text("distro (alpine, fedora, opensuse, void, nixos, …)")
     app_e = Gtk.Entry()
     app_e.set_placeholder_text("app (for run / shortcut)")
+    hs_chk = Gtk.CheckButton(label="Hotswap")
+    hs_chk.set_tooltip_text(
+        "On start, stop the Hyprland session and boot a TTY login in the container."
+    )
     form.pack_start(name_e, True, True, 0)
     form.pack_start(dist_e, True, True, 0)
     form.pack_start(app_e, True, True, 0)
+    form.pack_start(hs_chk, False, False, 0)
 
     row = Gtk.Box(spacing=8)
     box.pack_start(row, False, False, 0)
@@ -686,12 +691,70 @@ def window_containers():
         if not n:
             return
         dist = dist_e.get_text().strip() or "alpine"
-        run_admin(["create", n, dist], f"Creating {n}")
+        args = ["create", n, dist]
+        if hs_chk.get_active():
+            args.append("--hotswap")
+        run_admin(args, f"Creating {n}")
 
     def do_start(_b):
         n = need_name()
         if n:
-            run_admin(["start", n], f"Starting {n}")
+            run_admin(["start", n, "--yes"] if hs_chk.get_active() else ["start", n], f"Starting {n}")
+
+    def do_hotswap_toggle(_b):
+        n = machine()
+        if not n:
+            return
+        # Create uses the checkbox as a flag; only write meta for an existing machine.
+        rc, out = run_cmd(["vesper-ctl", "container", "list"], timeout=20)
+        names = {
+            line.split()[0]
+            for line in (out or "").splitlines()[1:]
+            if line.split()
+        }
+        if n not in names:
+            return
+        on = "on" if hs_chk.get_active() else "off"
+        run_admin(["hotswap", n, on], f"Hotswap {on} for {n}")
+
+    hs_chk.connect("toggled", do_hotswap_toggle)
+
+    def do_enter_hotswap(_b):
+        n = need_name()
+        if not n:
+            return
+        dlg = Gtk.MessageDialog(
+            transient_for=win,
+            modal=True,
+            message_type=Gtk.MessageType.WARNING,
+            buttons=Gtk.ButtonsType.YES_NO,
+            text=f"Enter {n} (hotswap)?",
+        )
+        dlg.format_secondary_text(
+            "This stops the host Hyprland session and boots a TTY login "
+            "in the container on a free VT. When the container exits or "
+            "fails to boot, the host session is restored.\n\n"
+            f"Escape: Ctrl+Alt+F2, then: doas vesper-ctl container stop {n}\n\n"
+            "Proceed?"
+        )
+        resp = dlg.run()
+        dlg.destroy()
+        if resp != Gtk.ResponseType.YES:
+            set_status("Hotswap cancelled.")
+            return
+        def work():
+            GLib.idle_add(set_status, f"Entering {n} (hotswap)")
+            run_cmd(admin_cmd(["vesper-ctl", "container", "hotswap", n, "on"]), timeout=30)
+            rc, out = run_cmd(
+                admin_cmd(["vesper-ctl", "container", "start", n, "--yes"]),
+                timeout=600,
+            )
+            GLib.idle_add(append, (out or "") + "\n")
+            GLib.idle_add(
+                set_status,
+                f"Hotswap {n} started." if rc == 0 else f"Hotswap failed (exit {rc}).",
+            )
+        threading.Thread(target=work, daemon=True).start()
 
     def do_stop(_b):
         n = need_name()
@@ -776,6 +839,7 @@ def window_containers():
     row2.pack_start(btn("Scan apps", do_shortcuts), False, False, 0)
     row2.pack_start(btn("Snapshot", do_snapshot), False, False, 0)
     row2.pack_start(btn("Clone", do_clone), False, False, 0)
+    row2.pack_start(btn("Enter (hotswap)", do_enter_hotswap, accent=True), False, False, 0)
     row2.pack_start(btn("Remove", do_remove), False, False, 0)
 
     refresh()

@@ -15,6 +15,7 @@ vesper-nspawn — run a command or init in a container rootfs
 
   -D, --directory DIR   container root filesystem
   -b, --boot            run the container's init (OpenRC or systemd)
+  --console DEV         bind host tty DEV as the guest /dev/console (hotswap)
   -M, --machine NAME    hostname / machine name
   -u, --user USER       run the command as USER inside the container
   -E, --setenv NAME=VAL set an environment variable
@@ -59,6 +60,7 @@ need_root() {
 ROOT=""
 MACHINE=""
 BOOT=0
+CONSOLE=""
 PIDFILE=""
 PRIVATE_NET=0
 GUI=0
@@ -397,7 +399,15 @@ setup_guest_dev() {
 	mknod -m 0666 "$ROOT/dev/random"  c 1 8 2>/dev/null || true
 	mknod -m 0666 "$ROOT/dev/urandom" c 1 9 2>/dev/null || true
 	mknod -m 0666 "$ROOT/dev/tty"     c 5 0 2>/dev/null || true
-	setup_private_console "$ROOT/dev/console" "$ROOT/dev/ptmx"
+	if [ -n "${CONSOLE:-}" ] && [ -e "$CONSOLE" ]; then
+		rm -f "$ROOT/dev/console"
+		touch "$ROOT/dev/console" "$ROOT/dev/tty1"
+		mount --bind "$CONSOLE" "$ROOT/dev/console" || die "console bind failed: $CONSOLE"
+		mount --bind "$CONSOLE" "$ROOT/dev/tty1" 2>/dev/null || true
+		chmod 0620 "$ROOT/dev/console" 2>/dev/null || true
+	else
+		setup_private_console "$ROOT/dev/console" "$ROOT/dev/ptmx"
+	fi
 	ln -sfn /proc/self/fd "$ROOT/dev/fd"
 	ln -sfn /proc/self/fd/0 "$ROOT/dev/stdin"
 	ln -sfn /proc/self/fd/1 "$ROOT/dev/stdout"
@@ -439,14 +449,19 @@ mask_host_unsafe_units() {
 	[ "${BOOT:-0}" -eq 1 ] || return 0
 	_ds=$ROOT/run/systemd/system
 	mkdir -p "$_ds"
+	# Hotswap: the host VT is bound as the guest console/tty1, so leave
+	# console-getty and getty@tty1 unmasked. Other gettys stay masked.
+	if [ -n "${CONSOLE:-}" ]; then
+		_getty_mask="getty@tty2.service getty@tty3.service getty@tty4.service getty@tty5.service getty@tty6.service getty@.service autovt@.service serial-getty@.service"
+	else
+		_getty_mask="getty@tty1.service getty@tty2.service getty@tty3.service getty@tty4.service getty@tty5.service getty@tty6.service getty@.service autovt@.service container-getty@.service console-getty.service serial-getty@.service getty.target"
+	fi
+	# shellcheck disable=SC2086
 	for _u in \
 		systemd-udevd.service systemd-udevd-kernel.socket systemd-udevd-control.socket \
 		systemd-udev-trigger.service systemd-udev-settle.service \
 		systemd-logind.service \
-		getty@tty1.service getty@tty2.service getty@tty3.service \
-		getty@tty4.service getty@tty5.service getty@tty6.service \
-		getty@.service autovt@.service container-getty@.service \
-		console-getty.service serial-getty@.service getty.target \
+		$_getty_mask \
 		systemd-vconsole-setup.service \
 		systemd-ask-password-console.service systemd-ask-password-console.path \
 		systemd-networkd.service systemd-networkd.socket \
@@ -611,6 +626,12 @@ while [ $# -gt 0 ]; do
 		-D|--directory) [ $# -ge 2 ] || die "option $1 needs an argument"; ROOT=$2; shift 2 ;;
 		--directory=*) ROOT=${1#*=}; shift ;;
 		-b|--boot) BOOT=1; shift ;;
+		--console)
+			[ $# -ge 2 ] || die "option $1 needs an argument"
+			CONSOLE=$2
+			shift 2
+			;;
+		--console=*) CONSOLE=${1#*=}; shift ;;
 		-M|--machine) [ $# -ge 2 ] || die "option $1 needs an argument"; MACHINE=$2; shift 2 ;;
 		--machine=*) MACHINE=${1#*=}; shift ;;
 		-u|--user) [ $# -ge 2 ] || die "option $1 needs an argument"; USER_SPEC=$2; shift 2 ;;
@@ -649,6 +670,13 @@ case "$ROOT" in
 	*) ROOT=$(CDPATH= cd -- "$ROOT" && pwd) ;;
 esac
 [ -d "$ROOT" ] || die "directory not found: $ROOT"
+if [ -n "${CONSOLE:-}" ]; then
+	case "$CONSOLE" in
+		/dev/tty[0-9]|/dev/tty[0-9][0-9]) ;;
+		*) die "--console must be a host VT such as /dev/tty8" ;;
+	esac
+	[ -e "$CONSOLE" ] || die "console device not found: $CONSOLE"
+fi
 if [ -z "$MACHINE" ]; then
 	MACHINE=$(basename "$ROOT")
 fi
@@ -702,6 +730,7 @@ if [ "$(id -u)" -ne 0 ]; then
 		printf 'ROOT=%s\n' "$ROOT"
 		printf 'MACHINE=%s\n' "$MACHINE"
 		printf 'BOOT=%s\n' "$BOOT"
+		printf 'CONSOLE=%s\n' "${CONSOLE:-}"
 		printf 'PRIVATE_NET=%s\n' "$PRIVATE_NET"
 		printf 'USER_SPEC=%s\n' "$USER_SPEC"
 		printf 'PIDFILE=%s\n' "${PIDFILE:-}"
@@ -735,6 +764,7 @@ else
 		printf 'ROOT=%s\n' "$ROOT"
 		printf 'MACHINE=%s\n' "$MACHINE"
 		printf 'BOOT=%s\n' "$BOOT"
+		printf 'CONSOLE=%s\n' "${CONSOLE:-}"
 		printf 'PRIVATE_NET=%s\n' "$PRIVATE_NET"
 		printf 'USER_SPEC=%s\n' "$USER_SPEC"
 		printf 'PIDFILE=%s\n' "${PIDFILE:-}"

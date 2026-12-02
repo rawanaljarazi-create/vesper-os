@@ -1,5 +1,31 @@
 # VesperOS 4.0 handoff
 
+## 4.0.0-beta6 (2 Dec 2026, Asia/Amman)
+
+TTY-only hotswap, published on the beta repo as a normal (non-prerelease)
+release, `v4.0.0-beta6`. Desktop-mode hotswap is deferred to Saturday / 4.0
+final (see below).
+
+- `vesper-ctl container create <name> <distro> --hotswap` stores `hotswap=1`
+  in `.vesper-machine`. `hotswap <name> [on|off]` changes it later. Existing
+  machines without the flag stay off.
+- `start` on a hotswap machine warns and confirms (y/N; `--yes` skips),
+  cleanly stops greetd (the Hyprland session) via OpenRC, switches to a free
+  VT (tty8 preferred; tty2 reserved for escape), and boots the guest's own
+  init with `vesper-nspawn --boot --console /dev/ttyN` as a TTY login. The
+  host remains BusyBox init + OpenRC (no systemd on the host).
+- When the container powers off or fails to boot, the host VT and greetd
+  session are restored.
+- Escape: Ctrl+Alt+F2 (a host getty is started on tty2 if needed), then
+  `doas vesper-ctl container stop <name>`.
+- Containers GUI: a Hotswap toggle (create and existing machines) and an
+  Enter (hotswap) action with a confirm dialog, evening palette.
+
+`ver_lt` already orders beta5 < beta6. Testers on beta5: `doas vesper-update`
+then reboot.
+
+ISO SHA256: `5a3334ec2c4833f90a50953e0bc26d9573711c89d0e0cc4c742ba8c7bc346a7c`  `vesperos-4.0.0-beta6-x86_64.iso`.
+
 ## 4.0.0-beta5 (2 Dec 2026, Asia/Amman)
 
 Only this feature, published on the beta repo as a normal (non-prerelease)
@@ -137,6 +163,10 @@ intentionally changed. `migrate_to_current` and first-boot hooks are
 unchanged. `/etc/vesper/update-channel` is still excluded from updater rsync.
 
 ## Left for Saturday 5 Dec 18:00
+
+- Hotswap desktop mode: a container DE/display manager on real hardware
+  (GPU/input/seat passthrough: `/dev/dri`, `/dev/input`, `/dev/tty*`,
+  `/run/udev`), with a TTY/Desktop mode selector. beta6 is TTY-only.
 
 Rollback / downgrade (`--rollback`, `--list-versions`, Settings Roll back)
 shipped in 4.0.0-beta5. Do not redo it Saturday.

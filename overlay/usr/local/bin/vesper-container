@@ -15,9 +15,10 @@ usage() {
 vesper-ctl container — containers on VesperOS
 
   vesper-ctl container create <name> [alpine|debian|ubuntu|arch|fedora|opensuse|void|nixos]
-                             [--net shared|private]
+                             [--net shared|private] [--hotswap]
   vesper-ctl container list
-  vesper-ctl container start <name> [--net shared|private]
+  vesper-ctl container start <name> [--net shared|private] [--yes]
+  vesper-ctl container hotswap <name> [on|off]
   vesper-ctl container shell <name> [--user [name]]
   vesper-ctl container run <name> <app> [args...]
   vesper-ctl container stop <name>
@@ -32,10 +33,14 @@ vesper-ctl container — containers on VesperOS
 Machines live in /var/lib/machines. The host network is shared by default.
 --net private gives the guest its own network namespace (loopback only in
 this preview; NAT is planned for 4.0 final). start boots the guest's own
-init (OpenRC or systemd). run launches a graphical app on the Hyprland
-desktop (Wayland, X11, PipeWire, /dev/dri) as a non-root guest user matching
-the host uid (default 1000). shell is root by default; pass --user to enter
-as that guest user. shortcut writes a fuzzel/desktop entry that calls run.
+init (OpenRC or systemd). --hotswap (create, or `hotswap on`) makes start
+stop the host Hyprland session, switch to a free VT, and boot a TTY login
+in the container; when it exits, the host session is restored. Escape:
+Ctrl+Alt+F2, then `doas vesper-ctl container stop <name>`. run launches a
+graphical app on the Hyprland desktop (Wayland, X11, PipeWire, /dev/dri) as
+a non-root guest user matching the host uid (default 1000). shell is root
+by default; pass --user to enter as that guest user. shortcut writes a
+fuzzel/desktop entry that calls run.
 USAGE
 }
 
@@ -217,13 +222,38 @@ machine_state() {
 }
 
 write_meta() {
-	# name distro [network]
+	# name distro [network] [hotswap]
 	_net=${3:-shared}
 	case "$_net" in
 		private) _net=private ;;
 		*) _net=shared ;;
 	esac
-	printf 'name=%s\ndistro=%s\nnetwork=%s\ncreated=%s\n' "$1" "$2" "$_net" "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date)" > "$(meta_of "$1")"
+	_hs=${4:-0}
+	case "$_hs" in
+		1|on|yes|true|hotswap) _hs=1 ;;
+		*) _hs=0 ;;
+	esac
+	_created=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date)
+	_m=$(meta_of "$1")
+	if [ -f "$_m" ]; then
+		_old=$(awk -F= '$1=="created"{print $2; exit}' "$_m")
+		[ -n "$_old" ] && _created=$_old
+	fi
+	printf 'name=%s\ndistro=%s\nnetwork=%s\nhotswap=%s\ncreated=%s\n' \
+		"$1" "$2" "$_net" "$_hs" "$_created" > "$_m"
+}
+
+# Existing machines with no flag are not hotswap.
+read_meta_hotswap() {
+	_m=$(meta_of "$1")
+	_h=0
+	if [ -f "$_m" ]; then
+		_h=$(awk -F= '$1=="hotswap"{print $2; exit}' "$_m")
+	fi
+	case "$_h" in
+		1|on|yes|true) printf '1\n' ;;
+		*) printf '0\n' ;;
+	esac
 }
 
 read_meta_distro() {
@@ -679,6 +709,7 @@ cmd_create() {
 	shift 2>/dev/null || true
 	distro=alpine
 	_net=shared
+	_hotswap=0
 	_got_distro=0
 	while [ $# -gt 0 ]; do
 		case "$1" in
@@ -689,6 +720,11 @@ cmd_create() {
 				;;
 			--net=*|--network=*) _net=$(normalize_net "${1#*=}"); shift ;;
 			--private-network) _net=private; shift ;;
+			--hotswap) _hotswap=1; shift ;;
+			--hotswap=*)
+				case "${1#*=}" in 1|on|yes|true) _hotswap=1 ;; *) _hotswap=0 ;; esac
+				shift
+				;;
 			-*) die "unknown option: $1" ;;
 			*)
 				if [ "$_got_distro" -eq 0 ]; then
@@ -701,7 +737,7 @@ cmd_create() {
 				;;
 		esac
 	done
-	[ -n "$name" ] || { usage; die "usage: create <name> [distro] [--net shared|private]"; }
+	[ -n "$name" ] || { usage; die "usage: create <name> [distro] [--net shared|private] [--hotswap]"; }
 	valid_name "$name" || die "invalid machine name: $name"
 	distro=$(printf '%s' "$distro" | tr '[:upper:]' '[:lower:]')
 	root=$(root_of "$name")
@@ -725,9 +761,9 @@ cmd_create() {
 	setup_common "$root" "$name"
 	ensure_debian_apt_guards "$root"
 	ensure_user "$root"
-	write_meta "$name" "$distro" "$_net"
+	write_meta "$name" "$distro" "$_net" "$_hotswap"
 	trap - EXIT
-	log "created $name ($distro, net=$_net) in $root"
+	log "created $name ($distro, net=$_net, hotswap=$_hotswap) in $root"
 }
 
 create_alpine() {
@@ -1229,8 +1265,178 @@ cmd_list() {
 	done
 }
 
+
+# ---- hotswap (TTY only): replace the host session with a guest getty on a free VT ----
+
+pick_hotswap_vt() {
+	_active=$(cat /sys/class/tty/tty0/active 2>/dev/null || true)
+	# tty1 is typically greetd/Hyprland; tty2 is reserved for the escape getty.
+	for _n in 8 7 9 10 11 12 3 4 5 6; do
+		[ "tty$_n" = "$_active" ] && continue
+		[ -e "/dev/tty$_n" ] || continue
+		printf '%s\n' "$_n"
+		return 0
+	done
+	return 1
+}
+
+ensure_hotswap_getty() {
+	_r=$1
+	if [ -f "$_r/etc/inittab" ]; then
+		if ! grep -qE '(^|/)(a?getty)([[:space:]]|$)' "$_r/etc/inittab" 2>/dev/null; then
+			if [ -x "$_r/sbin/getty" ] || [ -x "$_r/bin/getty" ]; then
+				printf '\ntty1::respawn:/sbin/getty 38400 tty1\n' >> "$_r/etc/inittab"
+			elif [ -x "$_r/sbin/agetty" ] || [ -x "$_r/usr/sbin/agetty" ]; then
+				printf '\ntty1::respawn:/sbin/agetty 38400 tty1 linux\n' >> "$_r/etc/inittab"
+			fi
+		fi
+	fi
+}
+
+hotswap_restore() {
+	_name=$1
+	_old=1
+	[ -f "$RUNDIR/$_name.hotswap-origvt" ] && _old=$(cat "$RUNDIR/$_name.hotswap-origvt")
+	if [ -f "$RUNDIR/$_name.hotswap-greetd" ]; then
+		if command -v rc-service >/dev/null 2>&1; then
+			rc-service greetd start >/dev/null 2>&1 || true
+		fi
+		rm -f "$RUNDIR/$_name.hotswap-greetd"
+	fi
+	chvt "$_old" 2>/dev/null || chvt 1 2>/dev/null || true
+	rm -f "$RUNDIR/$_name.hotswap-origvt" "$RUNDIR/$_name.hotswap-vt"
+}
+
+# Internal: already detached. Stop greetd, boot the guest on the VT, restore.
+cmd_hotswap_supervise() {
+	_name=$1
+	_root=$2
+	_vt=$3
+	_netflag=$4
+	_log=$5
+	_pf=$6
+	[ -n "$_name" ] && [ -d "$_root" ] && [ -n "$_vt" ] || die "hotswap-supervise: bad arguments"
+	ensure_hotswap_getty "$_root"
+	if command -v rc-service >/dev/null 2>&1 && rc-service greetd status >/dev/null 2>&1; then
+		touch "$RUNDIR/$_name.hotswap-greetd"
+		rc-service greetd stop >/dev/null 2>&1 || true
+	fi
+	chvt "$_vt" 2>/dev/null || true
+	# shellcheck disable=SC2086
+	"$NSPAWN" -D "$_root" -M "$_name" --boot --console "/dev/tty$_vt" $_netflag --pid-file "$_pf" \
+		<>"/dev/tty$_vt" >>"$_log" 2>&1 &
+	_sp=$!
+	_i=0
+	_pid=""
+	while [ "$_i" -lt 30 ]; do
+		sleep 0.1
+		_i=$((_i + 1))
+		if [ -r "$_pf" ]; then
+			_pid=$(tr -d ' \t\n' < "$_pf")
+		fi
+		if [ -n "$_pid" ] && pid_alive "$_pid"; then
+			break
+		fi
+		if ! pid_alive "$_sp"; then
+			break
+		fi
+	done
+	if [ -z "$_pid" ] || ! pid_alive "$_pid"; then
+		printf 'vesper-container: %s failed to boot on tty%s; returning to the host session\n' "$_name" "$_vt" >>"$_log"
+		wait "$_sp" 2>/dev/null || true
+		clear_state "$_name"
+		hotswap_restore "$_name"
+		return 1
+	fi
+	_init=$(init_pid_of "$_pid")
+	write_state "$_name" "$_pid" "$_init" "$_root" boot
+	wait "$_sp" 2>/dev/null || true
+	clear_state "$_name"
+	hotswap_restore "$_name"
+	return 0
+}
+
+hotswap_enter() {
+	_name=$1
+	_net=$2
+	_yes=${3:-0}
+	_root=$(root_of "$_name")
+	if [ "$_yes" != 1 ]; then
+		[ -t 0 ] || die "refusing to hotswap without confirmation (tty required, or pass --yes)"
+		printf 'Hotswap will stop the host Hyprland session and boot %s as a TTY login on a free VT.\n' "$_name"
+		printf 'Escape: Ctrl+Alt+F2, then: doas vesper-ctl container stop %s\n' "$_name"
+		printf 'When the container exits (or fails to boot), the host session is restored.\n'
+		printf 'Proceed? [y/N] '
+		read -r _ans || _ans=n
+		case "$_ans" in
+			y|Y|yes|YES) ;;
+			*) log "aborted"; return 0 ;;
+		esac
+	fi
+	_vt=$(pick_hotswap_vt) || die "no free VT found for hotswap"
+	_orig=1
+	if [ -r /sys/class/tty/tty0/active ]; then
+		_orig=$(sed 's/^tty//' /sys/class/tty/tty0/active)
+	fi
+	ensure_rundir
+	printf '%s\n' "$_orig" > "$RUNDIR/$_name.hotswap-origvt"
+	printf '%s\n' "$_vt" > "$RUNDIR/$_name.hotswap-vt"
+	# Host escape login on tty2 (Ctrl+Alt+F2).
+	if [ -e /dev/tty2 ] && ! fuser /dev/tty2 >/dev/null 2>&1; then
+		_ag=$(command -v agetty 2>/dev/null || command -v getty 2>/dev/null || true)
+		if [ -n "$_ag" ]; then
+			setsid "$_ag" 38400 tty2 linux >/dev/null 2>&1 &
+		fi
+	fi
+	_log=$LOGDIR/$_name.log
+	_pf=$(pid_of "$_name")
+	_netflag=""
+	[ "$_net" = private ] && _netflag=--private-network
+	mkdir -p "$LOGDIR"
+	log "hotswap $_name on tty$_vt (escape: Ctrl+Alt+F2, then: doas vesper-ctl container stop $_name)"
+	# Detach so stopping greetd does not kill a GUI/Hyprland parent.
+	_self=$0
+	case "$_self" in
+		/*) ;;
+		*) _self=$(command -v "$_self" 2>/dev/null || _self=$0) ;;
+	esac
+	if command -v setsid >/dev/null 2>&1 && setsid -f true >/dev/null 2>&1; then
+		setsid -f "$_self" hotswap-supervise "$_name" "$_root" "$_vt" "$_netflag" "$_log" "$_pf"
+	else
+		nohup "$_self" hotswap-supervise "$_name" "$_root" "$_vt" "$_netflag" "$_log" "$_pf" >/dev/null 2>&1 &
+	fi
+}
+
+cmd_hotswap() {
+	name=${1:-}
+	_act=${2:-}
+	[ -n "$name" ] || die "usage: hotswap <name> [on|off]"
+	valid_name "$name" || die "invalid machine name: $name"
+	root=$(root_of "$name")
+	[ -d "$root" ] || die "no such machine: $name"
+	if [ -z "$_act" ]; then
+		if [ "$(read_meta_hotswap "$name")" = 1 ]; then
+			printf '%s: hotswap on\n' "$name"
+		else
+			printf '%s: hotswap off\n' "$name"
+		fi
+		return 0
+	fi
+	case "$_act" in
+		on|1|yes|true) _hs=1 ;;
+		off|0|no|false) _hs=0 ;;
+		*) die "usage: hotswap <name> [on|off]" ;;
+	esac
+	_dist=$(read_meta_distro "$name")
+	[ -n "$_dist" ] || _dist="-"
+	_net=$(read_meta_network "$name")
+	write_meta "$name" "$_dist" "$_net" "$_hs"
+	log "hotswap $name: $( [ "$_hs" = 1 ] && echo on || echo off )"
+}
+
 cmd_start() {
 	_net=""
+	_yes=0
 	while [ $# -gt 0 ]; do
 		case "$1" in
 			--net|--network)
@@ -1240,12 +1446,13 @@ cmd_start() {
 				;;
 			--net=*|--network=*) _net=$(normalize_net "${1#*=}"); shift ;;
 			--private-network) _net=private; shift ;;
+			--yes|-y) _yes=1; shift ;;
 			-*) die "unknown option: $1" ;;
 			*) break ;;
 		esac
 	done
 	name=${1:-}
-	[ -n "$name" ] || die "usage: start <name> [--net shared|private]"
+	[ -n "$name" ] || die "usage: start <name> [--net shared|private] [--yes]"
 	valid_name "$name" || die "invalid machine name: $name"
 	root=$(root_of "$name")
 	[ -d "$root" ] || die "no such machine: $name"
@@ -1266,6 +1473,10 @@ cmd_start() {
 	clear_state "$name"
 	prepare_machine_root "$root" "$name"
 	ensure_rundir
+	if [ "$(read_meta_hotswap "$name")" = 1 ]; then
+		hotswap_enter "$name" "$_net" "$_yes"
+		return $?
+	fi
 	_log=$LOGDIR/$name.log
 	_pf=$(pid_of "$name")
 	log "starting $name (guest init)"
@@ -1640,7 +1851,8 @@ cmd_clone() {
 	_dist=$(read_meta_distro "$src")
 	[ -n "$_dist" ] || _dist="-"
 	_net=$(read_meta_network "$src")
-	write_meta "$dst" "$_dist" "$_net"
+	_hs=$(read_meta_hotswap "$src")
+	write_meta "$dst" "$_dist" "$_net" "$_hs"
 	trap - EXIT
 	log "cloned $src to $dst ($droot)"
 }
@@ -1731,6 +1943,8 @@ case "$CMD" in
 	create) shift; cmd_create "$@" ;;
 	list) cmd_list ;;
 	start) shift; cmd_start "$@" ;;
+	hotswap) shift; cmd_hotswap "$@" ;;
+	hotswap-supervise) shift; cmd_hotswap_supervise "$@" ;;
 	shell) shift; cmd_shell "$@" ;;
 	run) shift; cmd_run "$@" ;;
 	stop) shift; cmd_stop "$@" ;;
