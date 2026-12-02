@@ -103,70 +103,14 @@ stage2() {
 	mkdir -p "$ROOT/proc" "$ROOT/sys" "$ROOT/sys/fs/cgroup" "$ROOT/dev" \
 		"$ROOT/dev/pts" "$ROOT/dev/shm" "$ROOT/tmp" "$ROOT/run" "$ROOT/etc"
 
-	mount -t proc proc "$ROOT/proc"
-	mount -t sysfs -o nosuid,noexec,nodev,ro sysfs "$ROOT/sys" 2>/dev/null \
-		|| mount -t sysfs sysfs "$ROOT/sys"
-	# cgroup2 for systemd guests. Prefer a dedicated subtree; fall back to a bind.
-	_cg="$ROOT/sys/fs/cgroup"
-	mkdir -p "$_cg"
-	if [ -d /sys/fs/cgroup ]; then
-		_slice="/sys/fs/cgroup/vesper-machines"
-		mkdir -p "$_slice" 2>/dev/null || true
-		if [ -w "$_slice" ] || mkdir -p "$_slice/$MACHINE" 2>/dev/null; then
-			mkdir -p "$_slice/$MACHINE" 2>/dev/null || true
-			if [ -f "$_slice/cgroup.subtree_control" ]; then
-				# Enable common controllers on the parent, ignore errors.
-				printf '+cpuset +cpu +io +memory +pids\n' > "$_slice/cgroup.subtree_control" 2>/dev/null || true
-			fi
-			if [ -f /sys/fs/cgroup/cgroup.procs ]; then
-				printf '%s\n' "$$" > "$_slice/$MACHINE/cgroup.procs" 2>/dev/null || true
-			fi
-			mount --bind "$_slice/$MACHINE" "$_cg" 2>/dev/null \
-				|| mount -t cgroup2 -o nsdelegate cgroup2 "$_cg" 2>/dev/null \
-				|| mount --bind /sys/fs/cgroup "$_cg" 2>/dev/null \
-				|| true
-		else
-			mount -t cgroup2 -o nsdelegate cgroup2 "$_cg" 2>/dev/null \
-				|| mount --bind /sys/fs/cgroup "$_cg" 2>/dev/null || true
-		fi
-	else
-		mount -t cgroup2 -o nsdelegate cgroup2 "$_cg" 2>/dev/null || true
-	fi
-
-	mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs "$ROOT/dev"
-	mkdir -p "$ROOT/dev/pts" "$ROOT/dev/shm" "$ROOT/dev/mqueue"
-	mount -t devpts -o newinstance,ptmxmode=0666,mode=0620,nosuid,noexec devpts "$ROOT/dev/pts" 2>/dev/null \
-		|| mount -t devpts devpts "$ROOT/dev/pts"
-	ln -sf pts/ptmx "$ROOT/dev/ptmx"
-	mount -t tmpfs -o mode=1777,nosuid,nodev shm "$ROOT/dev/shm"
+	setup_guest_proc_sys
+	setup_guest_cgroup
+	setup_guest_dev
 	mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs "$ROOT/tmp"
 	mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs "$ROOT/run"
 	mkdir -p "$ROOT/run/lock" "$ROOT/run/user" "$ROOT/run/systemd"
 
-	for _n in null zero full random urandom tty console; do
-		if [ -e "/dev/$_n" ]; then
-			if [ -c "/dev/$_n" ]; then
-				_majmin=$(printf '%s' "$(stat -c '%t %T' "/dev/$_n" 2>/dev/null || true)")
-			fi
-			# bind the host node (works for char devices)
-			touch "$ROOT/dev/$_n" 2>/dev/null || mknod "$ROOT/dev/$_n" c 1 3 2>/dev/null || true
-			if [ -e "/dev/$_n" ]; then
-				rm -f "$ROOT/dev/$_n"
-				# recreate as a regular file to bind over, or use mknod
-				touch "$ROOT/dev/$_n"
-				mount --bind "/dev/$_n" "$ROOT/dev/$_n" 2>/dev/null || {
-					rm -f "$ROOT/dev/$_n"
-					cp -a "/dev/$_n" "$ROOT/dev/$_n" 2>/dev/null || true
-				}
-			fi
-		fi
-	done
-	ln -sf /proc/self/fd "$ROOT/dev/fd"
-	ln -sf /proc/self/fd/0 "$ROOT/dev/stdin"
-	ln -sf /proc/self/fd/1 "$ROOT/dev/stdout"
-	ln -sf /proc/self/fd/2 "$ROOT/dev/stderr"
-	ln -sf /proc/kcore "$ROOT/dev/core" 2>/dev/null || true
-
+	# DNS + timezone follow the host.
 	# DNS + timezone follow the host.
 	if [ -f /etc/resolv.conf ]; then
 		if [ -L "$ROOT/etc/resolv.conf" ] || [ -f "$ROOT/etc/resolv.conf" ]; then
@@ -219,10 +163,12 @@ stage2() {
 		done < "$BIND_FILE"
 	fi
 
-	# systemd-in-container hints (also read by some udev/dbus helpers).
-	export container="${container:-vesper-nspawn}"
+	# systemd requires PID 1 to have container= set in its environment.
+	# Also write the stamp file systemd and udev consult.
+	export container=vesper-nspawn
 	export container_uuid="${container_uuid:-}"
 	printf '%s\n' "$container" > "$ROOT/run/systemd/container" 2>/dev/null || true
+	mask_host_unsafe_units
 
 	if [ -n "${SETENV_FILE:-}" ] && [ -f "$SETENV_FILE" ]; then
 		while IFS= read -r _line; do
@@ -305,12 +251,12 @@ stage2() {
 				_q=$(printf "%s" "$_a" | sed "s/'/'\\\\''/g")
 				_cmdstr="$_cmdstr '$_q'"
 			done
-			set -- "$_su" -s /bin/sh -c "export container=\"$container\"; cd /; exec $_cmdstr" "$USER_SPEC"
+			set -- "$_su" -s /bin/sh -c "export container=vesper-nspawn; cd /; exec $_cmdstr" "$USER_SPEC"
 		fi
 	fi
 
 	cd "$ROOT" || die "cannot cd $ROOT"
-	exec chroot "$ROOT" "$@"
+	exec_guest "$@"
 }
 
 write_pidfile() {
@@ -324,6 +270,232 @@ write_pidfile() {
 		chmod 0644 "$PIDFILE" 2>/dev/null || true
 	fi
 }
+
+# Move this process into a delegated cgroup subtree so unshare --cgroup
+# can make that subtree the namespace root. Must run before exec unshare.
+prepare_cgroup_slice() {
+	[ -n "${MACHINE:-}" ] || return 0
+	[ -f /sys/fs/cgroup/cgroup.procs ] || return 0
+	_parent=/sys/fs/cgroup/vesper-machines
+	_cg=$_parent/$MACHINE
+	mkdir -p "$_cg" 2>/dev/null || return 0
+	if [ -f "$_parent/cgroup.subtree_control" ]; then
+		for _c in cpuset cpu io memory pids; do
+			printf '+%s\n' "$_c" > "$_parent/cgroup.subtree_control" 2>/dev/null || true
+		done
+	fi
+	printf '%s\n' "$$" > "$_cg/cgroup.procs" 2>/dev/null || true
+}
+
+# Shared unshare flags, including a cgroup namespace when util-linux supports it.
+unshare_opts() {
+	_opts="--fork --pid --mount --uts --ipc --propagation private"
+	if unshare --help 2>&1 | grep -q -- '--cgroup'; then
+		_opts="$_opts --cgroup"
+	fi
+	if [ "${PRIVATE_NET:-0}" -eq 1 ]; then
+		_opts="$_opts --net"
+	fi
+	printf '%s\n' "$_opts"
+}
+
+exec_unshare_stage2() {
+	prepare_cgroup_slice
+	UNSHARE_OPTS=$(unshare_opts)
+	# shellcheck disable=SC2086
+	if unshare --kill-child --help >/dev/null 2>&1; then
+		write_pidfile
+		exec unshare --kill-child $UNSHARE_OPTS -- "$0" --stage2 "$FROM_SPEC"
+	fi
+	write_pidfile
+	exec unshare $UNSHARE_OPTS -- "$0" --stage2 "$FROM_SPEC"
+}
+
+# Private /dev/console as a pts from the guest's newinstance devpts.
+# Never expose host /dev/console (c 5,1) — mknod of those numbers is the host console.
+setup_private_console() {
+	_console=$1
+	_ptmx=$2
+	rm -f "$_console"
+	if command -v python3 >/dev/null 2>&1 && [ -e "$_ptmx" ]; then
+		_slave=$(python3 - "$_ptmx" <<'PY'
+import os, sys, fcntl, struct, time
+
+ptmx = sys.argv[1]
+try:
+    fd = os.open(ptmx, os.O_RDWR | os.O_NOCTTY)
+    # TIOCSPTLCK = 0x40045431, TIOCGPTN = 0x80045430 (Linux)
+    fcntl.ioctl(fd, 0x40045431, struct.pack("i", 0))
+    n = struct.unpack("I", fcntl.ioctl(fd, 0x80045430, struct.pack("I", 0)))[0]
+    slave = os.path.join(os.path.dirname(ptmx), "pts", str(n))
+    if not os.path.exists(slave):
+        alt = os.path.join(os.path.dirname(os.path.realpath(ptmx)), str(n))
+        if os.path.exists(alt):
+            slave = alt
+    child = os.fork()
+    if child == 0:
+        try:
+            os.setsid()
+        except OSError:
+            pass
+        # Do not hold the caller's stdout pipe open — $(python3 ...) would hang.
+        try:
+            dn = os.open("/dev/null", os.O_RDWR)
+            os.dup2(dn, 0)
+            os.dup2(dn, 1)
+            if dn > 2:
+                os.close(dn)
+        except OSError:
+            pass
+        while True:
+            try:
+                data = os.read(fd, 8192)
+            except OSError:
+                time.sleep(1)
+                continue
+            if not data:
+                time.sleep(1)
+                continue
+            try:
+                os.write(2, data)
+            except OSError:
+                pass
+        os._exit(0)
+    os.close(fd)
+    sys.stdout.write(slave + "\n")
+    sys.stdout.flush()
+except Exception:
+    sys.exit(1)
+PY
+)
+		if [ -n "${_slave:-}" ] && [ -e "$_slave" ]; then
+			touch "$_console"
+			if mount --bind "$_slave" "$_console" 2>/dev/null; then
+				chmod 0620 "$_console" 2>/dev/null || true
+				return 0
+			fi
+		fi
+	fi
+	# Harmless sink; never the host system console.
+	mknod -m 0666 "$_console" c 1 3 2>/dev/null || ln -sfn null "$_console"
+}
+
+setup_guest_dev() {
+	mount -t tmpfs -o mode=0755,nosuid,size=16m tmpfs "$ROOT/dev"
+	mkdir -p "$ROOT/dev/pts" "$ROOT/dev/shm" "$ROOT/dev/mqueue"
+	if ! mount -t devpts -o newinstance,ptmxmode=0666,mode=0620,gid=5,nosuid,noexec devpts "$ROOT/dev/pts" 2>/dev/null; then
+		mount -t devpts -o newinstance,ptmxmode=0666,mode=0620,nosuid,noexec devpts "$ROOT/dev/pts" 2>/dev/null \
+			|| mount -t devpts -o newinstance,ptmxmode=0666 devpts "$ROOT/dev/pts"
+	fi
+	ln -sfn pts/ptmx "$ROOT/dev/ptmx"
+	mount -t tmpfs -o mode=1777,nosuid,nodev shm "$ROOT/dev/shm"
+	# Safe char devices only. Do not create ttyN, dri, input, kmsg, or console 5,1.
+	rm -f "$ROOT/dev/null" "$ROOT/dev/zero" "$ROOT/dev/full" \
+		"$ROOT/dev/random" "$ROOT/dev/urandom" "$ROOT/dev/tty"
+	mknod -m 0666 "$ROOT/dev/null"    c 1 3 2>/dev/null || true
+	mknod -m 0666 "$ROOT/dev/zero"    c 1 5 2>/dev/null || true
+	mknod -m 0666 "$ROOT/dev/full"    c 1 7 2>/dev/null || true
+	mknod -m 0666 "$ROOT/dev/random"  c 1 8 2>/dev/null || true
+	mknod -m 0666 "$ROOT/dev/urandom" c 1 9 2>/dev/null || true
+	mknod -m 0666 "$ROOT/dev/tty"     c 5 0 2>/dev/null || true
+	setup_private_console "$ROOT/dev/console" "$ROOT/dev/ptmx"
+	ln -sfn /proc/self/fd "$ROOT/dev/fd"
+	ln -sfn /proc/self/fd/0 "$ROOT/dev/stdin"
+	ln -sfn /proc/self/fd/1 "$ROOT/dev/stdout"
+	ln -sfn /proc/self/fd/2 "$ROOT/dev/stderr"
+}
+
+setup_guest_proc_sys() {
+	mkdir -p "$ROOT/proc" "$ROOT/sys" "$ROOT/sys/fs/cgroup"
+	mount -t proc -o nosuid,noexec,nodev proc "$ROOT/proc"
+	# Host kernel tunables and sysrq must not be writable from the guest.
+	for _p in sys sysrq-trigger irq kcore kmsg acpi; do
+		if [ -e "$ROOT/proc/$_p" ]; then
+			mount --bind "$ROOT/proc/$_p" "$ROOT/proc/$_p" 2>/dev/null || continue
+			mount -o remount,ro,bind "$ROOT/proc/$_p" 2>/dev/null || true
+		fi
+	done
+	# Read-only sysfs; never fall back to a writable host /sys.
+	if mount -t sysfs -o nosuid,noexec,nodev,ro sysfs "$ROOT/sys" 2>/dev/null; then
+		mount -o remount,ro,nosuid,noexec,nodev "$ROOT/sys" 2>/dev/null || true
+	else
+		mount -t tmpfs -o mode=0555,nosuid,noexec,nodev tmpfs "$ROOT/sys" 2>/dev/null || true
+	fi
+}
+
+setup_guest_cgroup() {
+	# Fresh cgroup2 view of this cgroup namespace. Never bind the host tree.
+	_cg=$ROOT/sys/fs/cgroup
+	mkdir -p "$_cg"
+	if ! mount -t cgroup2 -o nsdelegate,nosuid,noexec,nodev cgroup2 "$_cg" 2>/dev/null; then
+		mount -t cgroup2 -o nosuid,noexec,nodev cgroup2 "$_cg" 2>/dev/null \
+			|| mount -t tmpfs -o mode=0555,nosuid,noexec,nodev tmpfs "$_cg" 2>/dev/null \
+			|| true
+	fi
+}
+
+# Runtime masks on tmpfs /run so a systemd guest cannot drive host devices
+# or the shared host network. Does not rewrite the guest's /etc.
+mask_host_unsafe_units() {
+	[ "${BOOT:-0}" -eq 1 ] || return 0
+	_ds=$ROOT/run/systemd/system
+	mkdir -p "$_ds"
+	for _u in \
+		systemd-udevd.service systemd-udevd-kernel.socket systemd-udevd-control.socket \
+		systemd-udev-trigger.service systemd-udev-settle.service \
+		systemd-logind.service \
+		getty@tty1.service getty@tty2.service getty@tty3.service \
+		getty@tty4.service getty@tty5.service getty@tty6.service \
+		getty@.service autovt@.service container-getty@.service \
+		console-getty.service serial-getty@.service getty.target \
+		systemd-vconsole-setup.service \
+		systemd-ask-password-console.service systemd-ask-password-console.path \
+		systemd-networkd.service systemd-networkd.socket \
+		systemd-networkd-wait-online.service systemd-resolved.service \
+		systemd-hostnamed.service systemd-localed.service systemd-timedated.service \
+		systemd-firstboot.service \
+		emergency.service rescue.service emergency.target rescue.target \
+		kmod-static-nodes.service systemd-tmpfiles-setup-dev.service \
+		systemd-tmpfiles-setup-dev-early.service systemd-remount-fs.service \
+		systemd-reboot.service reboot.target \
+		systemd-poweroff.service poweroff.target \
+		systemd-halt.service halt.target \
+		systemd-kexec.service kexec.target \
+		sys-kernel-debug.mount sys-kernel-tracing.mount
+	do
+		ln -sfn /dev/null "$_ds/$_u"
+	done
+}
+
+# systemd requires PID 1 to have container= set in its environment.
+exec_guest() {
+	export container=vesper-nspawn
+	export container_uuid="${container_uuid:-}"
+	_env=""
+	if [ -x "$ROOT/usr/bin/env" ]; then
+		_env=/usr/bin/env
+	elif [ -x "$ROOT/bin/env" ]; then
+		_env=/bin/env
+	fi
+	_sp=""
+	if command -v setpriv >/dev/null 2>&1; then
+		_sp=$(command -v setpriv)
+	fi
+	# Drop caps that can reboot the host, load modules, poke raw I/O,
+	# create device nodes, or reconfigure the shared host network.
+	_caps="-sys_boot,-sys_module,-sys_rawio,-sys_time,-syslog,-mknod,-mac_admin,-mac_override,-net_admin,-bpf,-perfmon"
+	if [ -n "$_sp" ]; then
+		if [ -n "$_env" ]; then
+			exec "$_sp" --bounding-set="$_caps" --inh-caps="$_caps" --no-new-privs -- chroot "$ROOT" "$_env" container=vesper-nspawn container_uuid="${container_uuid:-}" "$@"
+		fi
+		exec "$_sp" --bounding-set="$_caps" --inh-caps="$_caps" --no-new-privs -- chroot "$ROOT" "$@"
+	fi
+	if [ -n "$_env" ]; then
+		exec chroot "$ROOT" "$_env" container=vesper-nspawn container_uuid="${container_uuid:-}" "$@"
+	fi
+	exec chroot "$ROOT" "$@"
+}
+
 
 if [ "${1:-}" = "--stage2" ]; then
 	shift
@@ -344,19 +516,13 @@ if [ "${1:-}" = "--from-spec" ]; then
 		need_root --from-spec "$FROM_SPEC"
 	fi
 	command -v unshare >/dev/null 2>&1 || die "unshare not found (util-linux)"
-	UNSHARE_OPTS="--fork --pid --mount --uts --ipc --propagation private"
-	[ "${PRIVATE_NET:-0}" -eq 1 ] && UNSHARE_OPTS="$UNSHARE_OPTS --net"
 	{
 		printf 'BIND_FILE=%s\n' "$BIND_FILE"
 		printf 'SETENV_FILE=%s\n' "$SETENV_FILE"
 		printf 'CMD_FILE=%s\n' "$CMD_FILE"
 		printf 'container=vesper-nspawn\n'
 	} >> "$FROM_SPEC"
-	# shellcheck disable=SC2086
-	if unshare --kill-child --help >/dev/null 2>&1; then
-		write_pidfile; exec unshare --kill-child $UNSHARE_OPTS -- "$0" --stage2 "$FROM_SPEC"
-	fi
-	write_pidfile; exec unshare $UNSHARE_OPTS -- "$0" --stage2 "$FROM_SPEC"
+	exec_unshare_stage2
 fi
 
 # ---- parse arguments (stage 1) ----
@@ -516,18 +682,4 @@ fi
 } >> "$FROM_SPEC"
 
 command -v unshare >/dev/null 2>&1 || die "unshare not found (util-linux)"
-
-UNSHARE_OPTS="--fork --pid --mount --uts --ipc --propagation private"
-# --kill-child is util-linux; ignore if unsupported by retrying without it.
-if [ "$PRIVATE_NET" -eq 1 ]; then
-	UNSHARE_OPTS="$UNSHARE_OPTS --net"
-fi
-
-# shellcheck disable=SC2086
-if unshare --kill-child --help >/dev/null 2>&1; then
-	# exec so we are the unshare parent (useful for stop)
-	# Do not exec if we need to... actually exec is correct.
-	write_pidfile; exec unshare --kill-child $UNSHARE_OPTS -- "$0" --stage2 "$FROM_SPEC"
-else
-	write_pidfile; exec unshare $UNSHARE_OPTS -- "$0" --stage2 "$FROM_SPEC"
-fi
+exec_unshare_stage2

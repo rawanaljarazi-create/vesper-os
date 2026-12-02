@@ -156,8 +156,10 @@ is_booted() {
 	[ "${_st_kind:-boot}" = boot ] || return 1
 	_root=$(root_of "$1")
 	if [ -n "$_st_init" ] && pid_alive "$_st_init"; then
-		root_matches "$_st_init" "${_st_root:-$_root}" || return 1
-		return 0
+		if root_matches "$_st_init" "${_st_root:-$_root}"; then
+			return 0
+		fi
+		# initpid may be a setup helper still in the host root; try the supervisor.
 	fi
 	if [ -n "$_st_pid" ] && pid_alive "$_st_pid"; then
 		# Parent may not have a matching /proc/pid/root (still on the host ns).

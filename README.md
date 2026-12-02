@@ -15,7 +15,7 @@ A custom **Alpine Linux** live (and installable) system with a clean, minimal
 - Default user: `vesper` / `vesper` (root is also `vesper`)
 - Hostname: `vesper` — timezone defaults to **Asia/Amman** (configurable during install)
 - Hardware support: `amdgpu` + Mesa, AMD microcode (`/boot/amd-ucode.img`), and Realtek Wi-Fi/BT firmware included out of the box
-- Current release: **[VesperOS 3.0.3](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.3)** (hybrid BIOS+UEFI x86_64 ISO, ~672 MiB)
+- Current release: **[VesperOS 3.0.4](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.4)** (hybrid BIOS+UEFI x86_64 ISO, ~672 MiB)
 
 ## System requirements
 
@@ -40,14 +40,14 @@ A custom **Alpine Linux** live (and installable) system with a clean, minimal
 
 ## Flash the ISO to a USB stick
 
-Download **[VesperOS 3.0.3](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.3)**
-(`vesperos-3.0.3-x86_64.iso`, ~672 MiB) and its SHA256 checksum. SHA256:
+Download **[VesperOS 3.0.4](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.4)**
+(`vesperos-3.0.4-x86_64.iso`, ~672 MiB) and its SHA256 checksum. SHA256:
 
 ```
-780aee3dbf1fbe752a5bb0b1bbee1abf7707bc73be5dfcfbcc57432eff9a031e  vesperos-3.0.3-x86_64.iso
+1864bcaa8181468b87d3a65ee0039ba865539d9462ea06fa1bedb5599a465c18  vesperos-3.0.4-x86_64.iso
 ```
 
-Verify with `sha256sum -c vesperos-3.0.3-x86_64.iso.sha256`. Newer builds, when
+Verify with `sha256sum -c vesperos-3.0.4-x86_64.iso.sha256`. Newer builds, when
 published, appear under
 [Releases](https://github.com/rawanaljarazi-create/vesper-os/releases).
 The ISO boots on firmware with Secure Boot disabled; it does not ship a
@@ -171,7 +171,9 @@ Some official images (notably Fedora Container-Base) ship without systemd or
 (a small keep-alive as PID 1) and prints `no init in image; running in
 minimal mode`. `list` still shows `running`, and `shell`, `run`, and `stop`
 work. To enable a full guest boot on Fedora, install systemd from inside the
-machine (`dnf install systemd`) and `start` again.
+machine (`dnf install systemd`) and `start` again. A systemd guest gets a
+private `/dev`, a read-only `/sys` and `/proc/sys`, and its own cgroup
+namespace so it cannot take over host ttys, DRM, or OpenRC.
 
 **Limits:** systemd can run *inside* a guest (cgroup2 is mounted and
 `container=vesper-nspawn` is set) even though the host does not use systemd.
@@ -210,7 +212,7 @@ Preview without writing: `vesper-ctl install --dry-run` or
 
 ## Updating
 
-On an installed VesperOS system, update in place to 3.0.3 (or later) without
+On an installed VesperOS system, update in place to 3.0.4 (or later) without
 erasing the disk. User files, accounts, network settings, and the disk layout
 are preserved (including BIOS installs — an update does not convert to UEFI).
 
@@ -233,6 +235,8 @@ stage/       temporary rootfs / squashfs (safe to delete after a build)
 ```
 
 ## Changelog
+
+**[3.0.4](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.4)** — Isolate systemd guests from the host: private `/dev` (console is a pty, not the host console), read-only `/sys` and `/proc/sys`, a delegated cgroup namespace, `container=vesper-nspawn` on PID 1, and runtime masks for udev, logind, getty, and networkd. Guest reboot/poweroff cannot take down the host.
 
 **[3.0.3](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.3)** — When a container image has no init (Fedora Container-Base, and similar Debian/Ubuntu/Arch images), `start` uses a minimal keep-alive as PID 1 so the machine stays `running` and `shell` / `run` / `stop` work.
 
