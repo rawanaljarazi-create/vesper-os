@@ -1,5 +1,26 @@
 # VesperOS 4.0 handoff
 
+## 4.0.0-beta4 (2 Dec 2026, Asia/Amman)
+
+Only this fix, published on the beta repo as a normal (non-prerelease) release,
+`v4.0.0-beta4`. After deleting the fedora container, the "Firefox (fedora)"
+fuzzel entry was left behind.
+
+- `container remove` / `delete` (and the GUI manager, which calls it) also
+  deletes `vesper-<name>-*.desktop` under the invoking user's
+  `~/.local/share/applications` (real user via DOAS_USER/SUDO_USER) and, simply,
+  every home under `/home` plus `/root`.
+- `update-desktop-database` is run on a touched directory when that tool exists.
+- Orphan `vesper-*.desktop` files whose machine is gone from `/var/lib/machines`
+  are pruned on `container list` (also when the Containers GUI opens), in
+  `vesper-ready.start`, and in `migrate_to_current`.
+
+`ver_lt` already orders beta3 < beta4. Testers on beta3: `doas vesper-update`
+then reboot. Leftover launchers are removed on list/GUI open, first boot, or
+the next `container remove`.
+
+ISO SHA256: `e4d9bee655eeeac38dfd39e1ae5a6cd0dd8a2901253f39e339f8dfd5c7eccd0c`  `vesperos-4.0.0-beta4-x86_64.iso`.
+
 ## 4.0.0-beta3 (2 Dec 2026, Asia/Amman)
 
 Only this fix, published on the beta repo as a normal (non-prerelease) release,

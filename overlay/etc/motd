@@ -6,7 +6,7 @@
 [38;2;125;211;252m       \      /[0m
 [38;2;125;211;252m        `----'[0m
 
-  VesperOS 4.0.0-beta3  —  Alpine-based system
+  VesperOS 4.0.0-beta4  —  Alpine-based system
   ------------------------------------
   vesper-ctl info       system information
   vesper-ctl wifi       wireless (nmtui)

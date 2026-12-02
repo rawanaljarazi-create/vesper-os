@@ -26,14 +26,16 @@ See [Releases](https://github.com/rawanaljarazi-create/vesper-os-beta/releases).
 
 ## Current beta
 
-**[VesperOS 4.0.0-beta3](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-beta3)**
-(`vesperos-4.0.0-beta3-x86_64.iso`, ~672 MiB)
+**[VesperOS 4.0.0-beta4](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-beta4)**
+(`vesperos-4.0.0-beta4-x86_64.iso`, ~672 MiB)
 
 ```
-0a5764e0c1919b80885bda82878c6bfb7f988369fd2dd022b274737ce9c9b6c3  vesperos-4.0.0-beta3-x86_64.iso
+e4d9bee655eeeac38dfd39e1ae5a6cd0dd8a2901253f39e339f8dfd5c7eccd0c  vesperos-4.0.0-beta4-x86_64.iso
 ```
 
 ## Changelog
+
+**[4.0.0-beta4](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-beta4)** — Removing a container (`vesper-ctl container remove` / delete, and the Containers GUI) also deletes that machine's fuzzel/desktop shortcuts (`vesper-<name>-*.desktop`). Orphan shortcuts for machines no longer in `/var/lib/machines` are pruned on `container list`, when the GUI manager opens, and on first-boot / `vesper-update` migrate.
 
 **[4.0.0-beta3](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-beta3)** — `container start`/`shell`/`run` copy the host `resolv.conf` into the machine as a regular file instead of bind-mounting it, so apt/dpkg can replace `/etc/resolv.conf`. Debian and Ubuntu machines get an apt pin that blocks `systemd-resolved` (`/etc/apt/preferences.d/vesper`) and a `policy-rc.d` that skips service starts. Existing machines with a half-configured dpkg are repaired on start (`dpkg --configure -a`).
 

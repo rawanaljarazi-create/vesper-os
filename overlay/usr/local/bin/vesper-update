@@ -4,7 +4,7 @@
 # without repartitioning, formatting, or touching user data.
 set -eu
 
-SCRIPT_VERSION="4.0.0-beta3"
+SCRIPT_VERSION="4.0.0-beta4"
 STABLE_REPO="rawanaljarazi-create/vesper-os"
 BETA_REPO="rawanaljarazi-create/vesper-os-beta"
 CHANNEL_FILE="${VESPER_UPDATE_CHANNEL_FILE:-/etc/vesper/update-channel}"
@@ -174,7 +174,7 @@ norm_ver() {
 	printf '%s\n' "$1" | sed 's/^[vV]//'
 }
 
-# Split "4.0.0-beta3" into dotted core (4.0.0) and suffix (preview1).
+# Split "4.0.0-beta4" into dotted core (4.0.0) and suffix (preview1).
 ver_core() {
 	printf '%s\n' "$(norm_ver "$1")" | sed 's/[^0-9.].*//'
 }
@@ -200,7 +200,7 @@ ver_pre_num() {
 }
 
 # Return 0 if $1 is older than $2 (leading v ignored).
-# 4.0.0-preview1 < 4.0.0-beta2 < 4.0.0-beta3 < 4.0.0 < 4.0.1
+# 4.0.0-preview1 < 4.0.0-beta2 < 4.0.0-beta3 < 4.0.0-beta4 < 4.0.0 < 4.0.1
 ver_lt() {
 	_a=$(norm_ver "$1")
 	_b=$(norm_ver "$2")
@@ -590,6 +590,9 @@ migrate_to_current() {
 	if [ -x /usr/local/sbin/vesper-nspawn-migrate ]; then
 		log "ensuring container tools (vesper-nspawn)"
 		/usr/local/sbin/vesper-nspawn-migrate || true
+	fi
+	if [ -x /usr/local/bin/vesper-container ]; then
+		/usr/local/bin/vesper-container prune-shortcuts >/dev/null 2>&1 || true
 	fi
 }
 

@@ -285,6 +285,80 @@ host_desktop_dir() {
 	printf '%s/.local/share/applications\n' "$(host_home)"
 }
 
+# Application dirs for the invoking user (DOAS_USER/SUDO_USER) and, simply, every home.
+shortcut_dirs() {
+	_seen=" "
+	_add_sdir() {
+		[ -n "$1" ] || return 0
+		case "$_seen" in
+			*" $1 "*) return 0 ;;
+		esac
+		_seen="$_seen$1 "
+		printf '%s\n' "$1"
+	}
+	_add_sdir "$(host_desktop_dir)"
+	for _h in /home/*; do
+		[ -d "$_h" ] || continue
+		_add_sdir "$_h/.local/share/applications"
+	done
+	_add_sdir /root/.local/share/applications
+}
+
+refresh_desktop_db() {
+	command -v update-desktop-database >/dev/null 2>&1 || return 0
+	[ -d "$1" ] || return 0
+	update-desktop-database "$1" 2>/dev/null || true
+}
+
+# Remove vesper-<name>-*.desktop launchers for this machine.
+remove_shortcuts_for() {
+	_n=$1
+	valid_name "$_n" || return 0
+	_any=0
+	# IFS split is fine: these paths have no spaces.
+	for _dir in $(shortcut_dirs); do
+		_ch=0
+		for _f in "$_dir"/vesper-"$_n"-*.desktop; do
+			[ -f "$_f" ] || continue
+			rm -f "$_f" || continue
+			_ch=1
+			_any=1
+		done
+		[ "$_ch" -eq 1 ] && refresh_desktop_db "$_dir"
+	done
+	[ "$_any" -eq 1 ] && log "removed desktop shortcuts for $_n"
+	return 0
+}
+
+# Drop vesper-*.desktop entries whose machine is gone from /var/lib/machines.
+prune_orphan_shortcuts() {
+	for _dir in $(shortcut_dirs); do
+		_ch=0
+		for _f in "$_dir"/vesper-*.desktop; do
+			[ -f "$_f" ] || continue
+			_n=$(awk '
+				BEGIN { FS="=" }
+				/^Exec=/ {
+					n=split($0, a, " ")
+					for (i=1;i<=n;i++) {
+						if (a[i]=="run" && i>1 && a[i-1]=="container" && i<n) {
+							print a[i+1]
+							exit
+						}
+					}
+				}
+			' "$_f")
+			[ -n "$_n" ] || continue
+			valid_name "$_n" || continue
+			[ -d "$MACHINES/$_n" ] && continue
+			rm -f "$_f" || continue
+			_ch=1
+		done
+		[ "$_ch" -eq 1 ] && refresh_desktop_db "$_dir"
+	done
+	return 0
+}
+
 # Add $2 (login) to group $3 in $1/etc/group if that group exists.
 _add_user_to_group() {
 	_r=$1
@@ -1138,6 +1212,7 @@ create_nixos() {
 
 cmd_list() {
 	# Never elevates; rundir and state files are world-readable.
+	prune_orphan_shortcuts
 	mkdir -p "$MACHINES" 2>/dev/null || true
 	printf '%-16s %-10s %-10s %s\n' NAME DISTRO STATE PATH
 	if [ ! -d "$MACHINES" ]; then
@@ -1602,6 +1677,7 @@ cmd_remove() {
 	esac
 	rm -rf "$root"
 	clear_state "$name"
+	remove_shortcuts_for "$name"
 	log "removed $name"
 }
 
@@ -1659,6 +1735,7 @@ case "$CMD" in
 	run) shift; cmd_run "$@" ;;
 	stop) shift; cmd_stop "$@" ;;
 	remove|rm|delete) shift; cmd_remove "$@" ;;
+	prune-shortcuts|prune_shortcuts) prune_orphan_shortcuts ;;
 	snapshot) shift; cmd_snapshot "$@" ;;
 	snapshots) shift; cmd_snapshots "$@" ;;
 	restore) shift; cmd_restore "$@" ;;
