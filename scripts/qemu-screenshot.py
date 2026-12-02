@@ -27,7 +27,7 @@ def qmp(sock: socket.socket, cmd: str) -> bytes:
 
 
 def main() -> int:
-    iso = sys.argv[1] if len(sys.argv) > 1 else "/workspace/vesper-os/releases/vesperos-3.0.2-x86_64.iso"
+    iso = sys.argv[1] if len(sys.argv) > 1 else "/workspace/vesper-os/releases/vesperos-3.0.3-x86_64.iso"
     out = sys.argv[2] if len(sys.argv) > 2 else "/workspace/vesper-os/releases/vesperos-boot.png"
     wait = float(os.environ.get("VESPER_SHOT_WAIT", "45"))
     sock_path = "/tmp/vesper-qmp.sock"

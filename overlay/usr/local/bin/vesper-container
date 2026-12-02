@@ -728,6 +728,9 @@ cmd_start() {
 		die "machine $name init exited during start (see $_log)"
 	fi
 	write_state "$name" "$_pid" "$_init" "$root" boot
+	if tail -n 20 "$_log" 2>/dev/null | grep -q 'no init in image; running in minimal mode'; then
+		log "no init in image; running in minimal mode"
+	fi
 	log "started $name (pid $_pid)"
 }
 

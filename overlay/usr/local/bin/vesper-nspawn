@@ -244,9 +244,34 @@ stage2() {
 			fi
 		done
 		if [ -z "$_cmd" ]; then
-			die "no init found in $ROOT (tried systemd and /sbin/init)"
+			# Container base images (Fedora, and some Debian/Ubuntu/Arch)
+			# often have no systemd and no /sbin/init. Stay up as a
+			# minimal PID 1 with signal handling so start/list/shell/stop work.
+			_sh=""
+			for _c in /bin/sh /usr/bin/sh /bin/bash /usr/bin/bash /bin/ash /usr/bin/ash; do
+				if [ -x "$ROOT$_c" ] || [ -L "$ROOT$_c" ]; then
+					_sh=$_c
+					break
+				fi
+			done
+			_sleep=""
+			for _c in /bin/sleep /usr/bin/sleep; do
+				if [ -x "$ROOT$_c" ] || [ -L "$ROOT$_c" ]; then
+					_sleep=$_c
+					break
+				fi
+			done
+			if [ -z "$_sh" ] || [ -z "$_sleep" ]; then
+				die "no init found in $ROOT (tried systemd and /sbin/init)"
+			fi
+			printf 'vesper-nspawn: no init in image; running in minimal mode\n' >&2
+			# PID 1 ignores SIGTERM unless it installs a handler, so
+			# do not exec sleep; keep the shell as pid 1 and wait.
+			_cmd=$_sh
+			set -- "$_sh" -c "trap 'exit 0' TERM INT HUP; while :; do $_sleep 3600 & wait \$! || :; done"
+		else
+			set -- "$_cmd"
 		fi
-		set -- "$_cmd"
 	else
 		# shellcheck disable=SC2086
 		if [ -n "${CMD_FILE:-}" ] && [ -f "$CMD_FILE" ]; then
