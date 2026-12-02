@@ -193,6 +193,62 @@ def window_settings():
     chrow.pack_start(btn("Beta", lambda _b: set_ch("beta")), False, False, 0)
     box.pack_start(chrow, False, False, 0)
     refresh_ch()
+
+    rb_hint = Gtk.Label(
+        label="Roll back to an exact published version (e.g. 3.0.6 or 4.0.0-beta2).",
+        xalign=0,
+    )
+    rb_hint.get_style_context().add_class("muted")
+    box.pack_start(rb_hint, False, False, 0)
+    rb_status = Gtk.Label(label="", xalign=0)
+    rb_status.get_style_context().add_class("accent")
+    rb_sc, rb_buf = text_view("")
+    rb_sc.set_min_content_height(90)
+
+    def rb_append(text):
+        end = rb_buf.get_end_iter()
+        rb_buf.insert(end, text)
+
+    def rb_set_status(msg):
+        rb_status.set_text(msg)
+
+    def do_rollback(_b):
+        ver = rb_ver.get_text().strip()
+        if not ver:
+            rb_set_status("Enter a version to roll back to.")
+            rb_buf.set_text("Enter a version, for example 3.0.6 or 4.0.0-beta2.\n")
+            return
+        rb_set_status("Rolling back — do not power off.")
+        rb_buf.set_text("")
+
+        def work():
+            cmd = admin_cmd(["vesper-update", "--rollback", ver, "--yes"])
+            try:
+                p = subprocess.Popen(
+                    cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+                )
+                for line in p.stdout:
+                    GLib.idle_add(rb_append, line)
+                p.wait()
+                if p.returncode == 0:
+                    GLib.idle_add(rb_set_status, "Rollback finished. Please reboot.")
+                else:
+                    GLib.idle_add(
+                        rb_set_status,
+                        f"Rollback failed (exit {p.returncode}).",
+                    )
+            except OSError as e:
+                GLib.idle_add(rb_set_status, str(e))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    box.pack_start(btn("Roll back", do_rollback, accent=True), False, False, 0)
+    rb_ver = Gtk.Entry()
+    rb_ver.set_placeholder_text("version (e.g. 3.0.6 or 4.0.0-beta2)")
+    box.pack_start(rb_ver, False, False, 0)
+    box.pack_start(rb_status, False, False, 0)
+    box.pack_start(rb_sc, True, True, 0)
+
     def lock(_b):
         if shutil_which("swaylock"):
             subprocess.Popen(["swaylock", "-f"])

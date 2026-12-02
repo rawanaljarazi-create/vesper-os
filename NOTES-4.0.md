@@ -1,5 +1,32 @@
 # VesperOS 4.0 handoff
 
+## 4.0.0-beta5 (2 Dec 2026, Asia/Amman)
+
+Only this feature, published on the beta repo as a normal (non-prerelease)
+release, `v4.0.0-beta5`. Rollback is done here so Saturday should not redo it.
+
+- `vesper-update --list-versions` lists published releases from both
+  vesper-os (stable) and vesper-os-beta.
+- `doas vesper-update --rollback [version]` rolls back to that version
+  (with or without a leading `v`). With no argument it picks the previous
+  published release. It is explicit, so older versions do not need `--force`.
+- Downloads the release ISO to a temp dir, verifies SHA256 against the
+  published value, applies the system overlay the same way as a normal
+  update, then deletes the download on success and on failure (`cleanup`
+  always removes the work dir). Works from a text console.
+- Never touches `/home`, user configs, or `/var/lib/machines`. The current
+  update channel (`/etc/vesper/update-channel`) is kept (already excluded
+  from updater rsync).
+- Settings → System: a Roll back button, with a text box under it for the
+  exact version (e.g. `3.0.6` or `4.0.0-beta2`). Runs
+  `vesper-update --rollback <version> --yes` with elevation and shows
+  output. An unknown version prints a clear error.
+
+`ver_lt` already orders beta4 < beta5. Testers on beta4: `doas vesper-update`
+then reboot.
+
+ISO SHA256: `838578a6217a113513e60c61d971722e444876d46a66afe8e1de8321a6385928`  `vesperos-4.0.0-beta5-x86_64.iso`.
+
 ## 4.0.0-beta4 (2 Dec 2026, Asia/Amman)
 
 Only this fix, published on the beta repo as a normal (non-prerelease) release,
@@ -106,6 +133,9 @@ intentionally changed. `migrate_to_current` and first-boot hooks are
 unchanged. `/etc/vesper/update-channel` is still excluded from updater rsync.
 
 ## Left for Saturday 5 Dec 18:00
+
+Rollback / downgrade (`--rollback`, `--list-versions`, Settings Roll back)
+shipped in 4.0.0-beta5. Do not redo it Saturday.
 
 - Desktop environments *inside* a container (nested GNOME/KDE/Weston session).
   Today a guest app still runs on the host Hyprland desktop via `run`.

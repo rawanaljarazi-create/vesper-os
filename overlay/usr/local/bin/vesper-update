@@ -4,7 +4,7 @@
 # without repartitioning, formatting, or touching user data.
 set -eu
 
-SCRIPT_VERSION="4.0.0-beta4"
+SCRIPT_VERSION="4.0.0-beta5"
 STABLE_REPO="rawanaljarazi-create/vesper-os"
 BETA_REPO="rawanaljarazi-create/vesper-os-beta"
 CHANNEL_FILE="${VESPER_UPDATE_CHANNEL_FILE:-/etc/vesper/update-channel}"
@@ -20,6 +20,9 @@ REPAIR=0
 CONTINUE=0
 SET_CHANNEL=""
 SHOW_CHANNEL=0
+LIST_VERSIONS=0
+ROLLBACK=0
+ROLLBACK_VER=""
 
 ISO_MNT=""
 ROOT_MNT=""
@@ -37,6 +40,10 @@ vesper-update $SCRIPT_VERSION — update VesperOS without erasing the disk
   vesper-update --channel    Show the update channel (stable or beta)
   vesper-update --channel beta|stable
                              Switch channel (does not install or downgrade)
+  vesper-update --list-versions
+                             List published releases on stable and beta
+  vesper-update --rollback [version]
+                             Roll back to version, or to the previous release
   vesper-update --help       This help
 
 User data is preserved: /home, /root, /var, accounts, fstab, hostname,
@@ -174,7 +181,7 @@ norm_ver() {
 	printf '%s\n' "$1" | sed 's/^[vV]//'
 }
 
-# Split "4.0.0-beta4" into dotted core (4.0.0) and suffix (preview1).
+# Split "4.0.0-beta5" into dotted core (4.0.0) and suffix (preview1).
 ver_core() {
 	printf '%s\n' "$(norm_ver "$1")" | sed 's/[^0-9.].*//'
 }
@@ -200,7 +207,7 @@ ver_pre_num() {
 }
 
 # Return 0 if $1 is older than $2 (leading v ignored).
-# 4.0.0-preview1 < 4.0.0-beta2 < 4.0.0-beta3 < 4.0.0-beta4 < 4.0.0 < 4.0.1
+# 4.0.0-preview1 < 4.0.0-beta2 < 4.0.0-beta3 < 4.0.0-beta4 < 4.0.0-beta5 < 4.0.0 < 4.0.1
 ver_lt() {
 	_a=$(norm_ver "$1")
 	_b=$(norm_ver "$2")
@@ -320,6 +327,113 @@ json_unquote_field() {
 			}
 		}
 	' "$_file"
+}
+
+# Print every tag_name in a GitHub releases list (or a single release object).
+json_all_tags() {
+	awk '
+		{
+			key = "\"tag_name\":\""
+			s = $0
+			while ((i = index(s, key)) > 0) {
+				s = substr(s, i + length(key))
+				val = ""
+				for (j = 1; j <= length(s); j++) {
+					c = substr(s, j, 1)
+					if (c == "\"") break
+					val = val c
+				}
+				if (val != "") print val
+				s = substr(s, j + 1)
+			}
+		}
+	' "$1"
+}
+
+# Fetch one repo's releases list (newest first). $1=repo $2=dest
+fetch_releases_list() {
+	http_get "https://api.github.com/repos/$1/releases?per_page=40" "$2" quiet
+}
+
+# Resolve $1 (with or without leading v) to a release on stable or beta.
+# Writes $WORKDIR/release.json and fills REL_* via parse_release.
+# Prefers the current channel's repo if both have the tag.
+resolve_release_version() {
+	_want=$(norm_ver "$1")
+	[ -n "$_want" ] || die "usage: vesper-update --rollback [version]"
+	_tag=v$_want
+	_first=$REPO
+	if [ "$_first" = "$BETA_REPO" ]; then
+		_second=$STABLE_REPO
+	else
+		_second=$BETA_REPO
+	fi
+	_js=${2:-$WORKDIR/release.json}
+	mkdir -p "$(dirname "$_js")"
+	for _repo in "$_first" "$_second"; do
+		if http_get "https://api.github.com/repos/${_repo}/releases/tags/${_tag}" "$_js" quiet \
+			&& [ -s "$_js" ]; then
+			_got=$(json_unquote_field "$_js" tag_name)
+			if [ -n "$_got" ]; then
+				parse_release "$_js"
+				REL_REPO=$_repo
+				return 0
+			fi
+		fi
+		rm -f "$_js"
+	done
+	die "no published release for version $_want in vesper-os or vesper-os-beta"
+}
+
+# Newest published version that is older than the installed one, from both repos.
+pick_previous_version() {
+	_inst=$(norm_ver "${INSTALLED:-}")
+	[ -n "$_inst" ] || die "could not read the installed version (/etc/os-release). Is this VesperOS?"
+	_tmp=$(mktemp /var/tmp/vesper-tags.XXXXXX 2>/dev/null || mktemp /tmp/vesper-tags.XXXXXX)
+	_best=""
+	for _repo in "$BETA_REPO" "$STABLE_REPO"; do
+		if fetch_releases_list "$_repo" "$_tmp"; then
+			json_all_tags "$_tmp" >> "$_tmp.all"
+		fi
+	done
+	rm -f "$_tmp"
+	if [ ! -s "$_tmp.all" ]; then
+		rm -f "$_tmp.all"
+		die "failed to list releases from vesper-os and vesper-os-beta"
+	fi
+	while IFS= read -r _t; do
+		[ -n "$_t" ] || continue
+		_v=$(norm_ver "$_t")
+		ver_lt "$_v" "$_inst" || continue
+		if [ -z "$_best" ] || ver_lt "$_best" "$_v"; then
+			_best=$_v
+		fi
+	done < "$_tmp.all"
+	rm -f "$_tmp.all"
+	[ -n "$_best" ] || die "no older release found to roll back to"
+	printf '%s\n' "$_best"
+}
+
+list_versions() {
+	_tmp=$(mktemp /var/tmp/vesper-tags.XXXXXX 2>/dev/null || mktemp /tmp/vesper-tags.XXXXXX)
+	_inst=$(norm_ver "${INSTALLED:-}")
+	printf '%-18s %-18s %s\n' VERSION TAG SOURCE
+	for _pair in "beta $BETA_REPO" "stable $STABLE_REPO"; do
+		_src=${_pair%% *}
+		_repo=${_pair#* }
+		if ! fetch_releases_list "$_repo" "$_tmp"; then
+			printf '%-18s %-18s %s\n' "-" "-" "$_src (unavailable)"
+			continue
+		fi
+		json_all_tags "$_tmp" | while IFS= read -r _t; do
+			[ -n "$_t" ] || continue
+			_v=$(norm_ver "$_t")
+			_mark=""
+			[ -n "$_inst" ] && [ "$_v" = "$_inst" ] && _mark="  [installed]"
+			printf '%-18s %-18s %s%s\n' "$_v" "$_t" "$_src" "$_mark"
+		done
+	done
+	rm -f "$_tmp"
 }
 
 # Parse GitHub /releases/latest JSON in $1 into REL_* variables.
@@ -737,6 +851,15 @@ while [ $# -gt 0 ]; do
 			fi
 			;;
 		--channel=*) SET_CHANNEL=${1#*=} ;;
+		--list-versions|--list-version) LIST_VERSIONS=1 ;;
+		--rollback)
+			ROLLBACK=1
+			if [ $# -ge 2 ] && [ -n "${2:-}" ] && [ "${2#-}" = "$2" ]; then
+				ROLLBACK_VER=$2
+				shift
+			fi
+			;;
+		--rollback=*) ROLLBACK=1; ROLLBACK_VER=${1#*=} ;;
 		--continue-from)
 			# Internal: re-exec after download, from a copy outside /usr.
 			[ $# -ge 2 ] || die "--continue-from needs a directory"
@@ -770,6 +893,12 @@ fi
 
 if [ "$SHOW_CHANNEL" -eq 1 ]; then
 	show_channel
+	exit 0
+fi
+
+if [ "$LIST_VERSIONS" -eq 1 ]; then
+	need_cmd awk
+	list_versions
 	exit 0
 fi
 
@@ -836,6 +965,12 @@ fi
 # Actual update requires root and an installed disk system.
 if [ "$CONTINUE" -eq 1 ]; then
 	need_root "$0" --continue-from "$WORKDIR" ${FORCE:+--force} ${YES:+--yes}
+elif [ "$ROLLBACK" -eq 1 ]; then
+	if [ -n "$ROLLBACK_VER" ]; then
+		need_root "$0" --rollback "$ROLLBACK_VER" ${YES:+--yes}
+	else
+		need_root "$0" --rollback ${YES:+--yes}
+	fi
 else
 	need_root "$0" ${FORCE:+--force} ${YES:+--yes}
 fi
@@ -901,36 +1036,59 @@ trap cleanup EXIT INT TERM
 
 log "installed version: ${INSTALLED:-unknown}"
 log "update channel: $CHANNEL ($REPO)"
-log "querying GitHub: $API_URL"
-if ! http_get "$API_URL" "$WORKDIR/release.json" quiet; then
-	die "failed to query $API_URL"
-fi
-parse_release "$WORKDIR/release.json"
-log "latest release: $REL_VERSION (tag $REL_TAG)"
 
 if [ -z "$INSTALLED" ]; then
 	die "could not read the installed version (/etc/os-release). Is this VesperOS?"
 fi
 
-if [ "$(norm_ver "$INSTALLED")" = "$REL_VERSION" ] && [ "$FORCE" -ne 1 ]; then
-	log "already up to date ($REL_VERSION). Use --force to reinstall this version."
-	cleanup
-	trap - EXIT INT TERM
-	exit 0
-fi
+if [ "$ROLLBACK" -eq 1 ]; then
+	if [ -z "$ROLLBACK_VER" ]; then
+		log "no version given; picking the previous release"
+		ROLLBACK_VER=$(pick_previous_version)
+	fi
+	log "looking up $ROLLBACK_VER on vesper-os and vesper-os-beta"
+	resolve_release_version "$ROLLBACK_VER" "$WORKDIR/release.json"
+	log "rollback target: $REL_VERSION (tag $REL_TAG, $REL_REPO)"
+	if [ "$(norm_ver "$INSTALLED")" = "$REL_VERSION" ]; then
+		die "already on $REL_VERSION"
+	fi
+	if [ "$YES" -ne 1 ]; then
+		[ -t 0 ] || die "refusing to roll back without --yes (stdin is not a terminal)"
+		printf 'Roll back VesperOS %s -> %s? [y/N] ' "$INSTALLED" "$REL_VERSION"
+		read -r _ans
+		case "$_ans" in
+			y|Y|yes|YES) ;;
+			*) die "aborted" ;;
+		esac
+	fi
+else
+	log "querying GitHub: $API_URL"
+	if ! http_get "$API_URL" "$WORKDIR/release.json" quiet; then
+		die "failed to query $API_URL"
+	fi
+	parse_release "$WORKDIR/release.json"
+	log "latest release: $REL_VERSION (tag $REL_TAG)"
 
-if ver_lt "$REL_VERSION" "$INSTALLED" && [ "$FORCE" -ne 1 ]; then
-	die "installed $INSTALLED is newer than $CHANNEL $REL_VERSION; staying on the installed version until this channel catches up (use --force to install anyway)"
-fi
+	if [ "$(norm_ver "$INSTALLED")" = "$REL_VERSION" ] && [ "$FORCE" -ne 1 ]; then
+		log "already up to date ($REL_VERSION). Use --force to reinstall this version."
+		cleanup
+		trap - EXIT INT TERM
+		exit 0
+	fi
 
-if [ "$YES" -ne 1 ]; then
-	[ -t 0 ] || die "refusing to update without --yes (stdin is not a terminal)"
-	printf 'Update VesperOS %s -> %s? [y/N] ' "$INSTALLED" "$REL_VERSION"
-	read -r _ans
-	case "$_ans" in
-		y|Y|yes|YES) ;;
-		*) die "aborted" ;;
-	esac
+	if ver_lt "$REL_VERSION" "$INSTALLED" && [ "$FORCE" -ne 1 ]; then
+		die "installed $INSTALLED is newer than $CHANNEL $REL_VERSION; staying on the installed version until this channel catches up (use --force to install anyway)"
+	fi
+
+	if [ "$YES" -ne 1 ]; then
+		[ -t 0 ] || die "refusing to update without --yes (stdin is not a terminal)"
+		printf 'Update VesperOS %s -> %s? [y/N] ' "$INSTALLED" "$REL_VERSION"
+		read -r _ans
+		case "$_ans" in
+			y|Y|yes|YES) ;;
+			*) die "aborted" ;;
+		esac
+	fi
 fi
 
 # Free space: ISO size (or 800 MiB guess) + 64 MiB headroom, compared in KiB

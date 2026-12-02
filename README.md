@@ -26,14 +26,16 @@ See [Releases](https://github.com/rawanaljarazi-create/vesper-os-beta/releases).
 
 ## Current beta
 
-**[VesperOS 4.0.0-beta4](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-beta4)**
-(`vesperos-4.0.0-beta4-x86_64.iso`, ~672 MiB)
+**[VesperOS 4.0.0-beta5](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-beta5)**
+(`vesperos-4.0.0-beta5-x86_64.iso`, ~672 MiB)
 
 ```
-e4d9bee655eeeac38dfd39e1ae5a6cd0dd8a2901253f39e339f8dfd5c7eccd0c  vesperos-4.0.0-beta4-x86_64.iso
+838578a6217a113513e60c61d971722e444876d46a66afe8e1de8321a6385928  vesperos-4.0.0-beta5-x86_64.iso
 ```
 
 ## Changelog
+
+**[4.0.0-beta5](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-beta5)** — Rollback: `vesper-update --list-versions` lists releases on stable and beta; `doas vesper-update --rollback [version]` reapplies that release (previous release if omitted), verifies SHA256, does not touch `/home`, user configs, containers, or the update channel, and deletes the download afterward. Settings has a Roll back button with a version text box.
 
 **[4.0.0-beta4](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-beta4)** — Removing a container (`vesper-ctl container remove` / delete, and the Containers GUI) also deletes that machine's fuzzel/desktop shortcuts (`vesper-<name>-*.desktop`). Orphan shortcuts for machines no longer in `/var/lib/machines` are pruned on `container list`, when the GUI manager opens, and on first-boot / `vesper-update` migrate.
 
