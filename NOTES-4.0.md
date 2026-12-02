@@ -1,5 +1,33 @@
 # VesperOS 4.0 handoff
 
+## 4.0.0-beta3 (2 Dec 2026, Asia/Amman)
+
+Only this fix, published on the beta repo as a normal (non-prerelease) release,
+`v4.0.0-beta3`. Hashem hit apt/dpkg failures inside an Ubuntu 24.04 container:
+systemd-resolved's postinst could not replace the bind-mounted `/etc/resolv.conf`
+("device busy" / cannot install the stub symlink), units were masked, and the
+transaction left tzdata, python3, and networkd-dispatcher half-configured.
+
+- `vesper-nspawn` and `vesper-container` now copy the host `resolv.conf` into
+  the rootfs as a regular file at each start/shell/run (and at create). A guest
+  symlink is replaced. The host file is never bind-mounted.
+- Debian/Ubuntu machines get `/etc/apt/preferences.d/vesper` pinning
+  `systemd-resolved` at `Pin-Priority: -1`, plus a `policy-rc.d` that exits 101
+  so dpkg does not try to start services without a systemd bus.
+- If `/var/lib/dpkg/updates` is non-empty or packages are in a half-configured
+  / unpacked / reinstreq state, and the machine is not booted, start/shell/run
+  run `dpkg --configure -a` once. A stuck `systemd-resolved` is purged (it is
+  pinned and masked here). If the machine is already running, a hint is printed
+  instead.
+
+`ver_lt` already orders beta2 < beta3. Testers on beta2: `doas vesper-update`
+(beta channel) then reboot. For an existing Ubuntu machine that already failed
+apt: stop it if it is running, then `vesper-ctl container shell <name>` (repair
+runs automatically). If anything is still broken: `dpkg --configure -a` and
+`apt-get -f install`.
+
+ISO SHA256: `0a5764e0c1919b80885bda82878c6bfb7f988369fd2dd022b274737ce9c9b6c3`  `vesperos-4.0.0-beta3-x86_64.iso`.
+
 ## 4.0.0-beta2 (2 Dec 2026, Asia/Amman)
 
 Shipped only on vesper-os-beta as a normal (non-prerelease) release, tag

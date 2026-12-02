@@ -26,14 +26,16 @@ See [Releases](https://github.com/rawanaljarazi-create/vesper-os-beta/releases).
 
 ## Current beta
 
-**[VesperOS 4.0.0-beta2](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-beta2)**
-(`vesperos-4.0.0-beta2-x86_64.iso`, ~672 MiB)
+**[VesperOS 4.0.0-beta3](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-beta3)**
+(`vesperos-4.0.0-beta3-x86_64.iso`, ~672 MiB)
 
 ```
-139ebf32ca52fca85fc6df6d4e633efd093ebfdfdadd83e09af47f80ad0fd8e3  vesperos-4.0.0-beta2-x86_64.iso
+0a5764e0c1919b80885bda82878c6bfb7f988369fd2dd022b274737ce9c9b6c3  vesperos-4.0.0-beta3-x86_64.iso
 ```
 
 ## Changelog
+
+**[4.0.0-beta3](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-beta3)** — `container start`/`shell`/`run` copy the host `resolv.conf` into the machine as a regular file instead of bind-mounting it, so apt/dpkg can replace `/etc/resolv.conf`. Debian and Ubuntu machines get an apt pin that blocks `systemd-resolved` (`/etc/apt/preferences.d/vesper`) and a `policy-rc.d` that skips service starts. Existing machines with a half-configured dpkg are repaired on start (`dpkg --configure -a`).
 
 **[4.0.0-beta2](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-beta2)** — `container run` recovers the Hyprland session (`WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, PipeWire, D-Bus) when doas or a desktop launcher strips the environment, and sets `MOZ_ENABLE_WAYLAND=1` for Firefox. Works from a terminal, the Containers GUI, and fuzzel shortcuts, including while the machine is stopped. `vesper-update` now orders preview < beta < final.
 

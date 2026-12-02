@@ -428,14 +428,164 @@ discover_gui_session() {
 	fi
 }
 
+# Copy the host resolv.conf into the rootfs as a regular file. Never bind-mount
+# it: a bind makes systemd-resolved's postinst fail and breaks apt/dpkg.
+sync_host_resolv() {
+	_r=$1
+	[ -n "$_r" ] && [ -d "$_r" ] || return 0
+	if [ ! -e /etc/resolv.conf ] && [ ! -L /etc/resolv.conf ]; then
+		return 0
+	fi
+	mkdir -p "$_r/etc"
+	if [ -L "$_r/etc/resolv.conf" ]; then
+		rm -f "$_r/etc/resolv.conf"
+	fi
+	if mountpoint -q "$_r/etc/resolv.conf" 2>/dev/null; then
+		umount "$_r/etc/resolv.conf" 2>/dev/null || umount -l "$_r/etc/resolv.conf" 2>/dev/null || true
+	fi
+	if [ -L "$_r/etc/resolv.conf" ] || [ -d "$_r/etc/resolv.conf" ]; then
+		rm -f "$_r/etc/resolv.conf"
+	fi
+	if ! cp -L /etc/resolv.conf "$_r/etc/resolv.conf" 2>/dev/null; then
+		rm -f "$_r/etc/resolv.conf"
+		cat /etc/resolv.conf > "$_r/etc/resolv.conf" 2>/dev/null || true
+	fi
+}
+
+# Debian/Ubuntu: keep systemd-resolved from being pulled in (it wants to
+# replace /etc/resolv.conf with a stub symlink and to talk to systemd), and
+# stop dpkg from trying to start services in a container without a bus.
+ensure_debian_apt_guards() {
+	_r=$1
+	[ -f "$_r/var/lib/dpkg/status" ] || [ -x "$_r/usr/bin/dpkg" ] || [ -x "$_r/bin/dpkg" ] || return 0
+	if [ -d "$_r/etc/apt" ] || [ -x "$_r/usr/bin/apt-get" ]; then
+		mkdir -p "$_r/etc/apt/preferences.d"
+		cat > "$_r/etc/apt/preferences.d/vesper" <<'PIN'
+Package: systemd-resolved
+Pin: release *
+Pin-Priority: -1
+PIN
+	fi
+	_prc=$_r/usr/sbin/policy-rc.d
+	if [ ! -e "$_prc" ] || grep -q 'vesper-container' "$_prc" 2>/dev/null; then
+		mkdir -p "$_r/usr/sbin"
+		cat > "$_prc" <<'PRC'
+#!/bin/sh
+# vesper-container: do not start services during package installs.
+exit 101
+PRC
+		chmod 0755 "$_prc"
+	fi
+}
+
+dpkg_needs_repair() {
+	_r=$1
+	[ -f "$_r/var/lib/dpkg/status" ] || return 1
+	if [ -d "$_r/var/lib/dpkg/updates" ]; then
+		for _f in "$_r/var/lib/dpkg/updates/"*; do
+			[ -e "$_f" ] || [ -L "$_f" ] || continue
+			case "${_f##*/}" in
+				tmp.*|*.tmp) continue ;;
+			esac
+			return 0
+		done
+	fi
+	awk '
+		BEGIN { RS=""; found=0 }
+		{
+			st=""
+			n=split($0, lines, "\n")
+			for (i=1; i<=n; i++) {
+				if (lines[i] ~ /^Status:/) st=lines[i]
+			}
+			if (st ~ /half-configured|half-installed|reinstreq/) { found=1; exit }
+			if (st ~ / ok unpacked/) { found=1; exit }
+		}
+		END { exit found ? 0 : 1 }
+	' "$_r/var/lib/dpkg/status"
+}
+
+dpkg_pkg_is_broken() {
+	_r=$1
+	_pkg=$2
+	[ -f "$_r/var/lib/dpkg/status" ] || return 1
+	awk -v pkg="$_pkg" '
+		BEGIN { RS=""; found=0 }
+		{
+			name=""; st=""
+			n=split($0, lines, "\n")
+			for (i=1; i<=n; i++) {
+				if (lines[i] ~ /^Package:/) name=lines[i]
+				if (lines[i] ~ /^Status:/) st=lines[i]
+			}
+			if (name != "Package: " pkg) next
+			if (st ~ /half-configured|half-installed|reinstreq/ || st ~ / ok unpacked/) { found=1; exit }
+		}
+		END { exit found ? 0 : 1 }
+	' "$_r/var/lib/dpkg/status"
+}
+
+# Finish a half-configured dpkg state once, from the host, while the machine
+# is not booted. systemd-resolved is dropped if it is still stuck (it is pinned).
+repair_dpkg_if_needed() {
+	_r=$1
+	dpkg_needs_repair "$_r" || return 0
+	_dpkg=""
+	[ -x "$_r/usr/bin/dpkg" ] && _dpkg=/usr/bin/dpkg
+	[ -z "$_dpkg" ] && [ -x "$_r/bin/dpkg" ] && _dpkg=/bin/dpkg
+	[ -n "$_dpkg" ] || return 0
+	log "dpkg is half-configured; running dpkg --configure -a once"
+	_proc_mounted=0
+	if [ ! -e "$_r/proc/self" ]; then
+		mkdir -p "$_r/proc"
+		if mount -t proc proc "$_r/proc" 2>/dev/null; then
+			_proc_mounted=1
+		fi
+	fi
+	chroot "$_r" env DEBIAN_FRONTEND=noninteractive DEBCONF_NONINTERACTIVE_SEEN=true \
+		"$_dpkg" --configure -a || true
+	if dpkg_pkg_is_broken "$_r" systemd-resolved; then
+		log "removing half-configured systemd-resolved (pinned, not used here)"
+		chroot "$_r" env DEBIAN_FRONTEND=noninteractive \
+			"$_dpkg" --purge --force-remove-reinstreq systemd-resolved 2>/dev/null || \
+		chroot "$_r" env DEBIAN_FRONTEND=noninteractive \
+			"$_dpkg" --remove --force-remove-reinstreq systemd-resolved || true
+		chroot "$_r" env DEBIAN_FRONTEND=noninteractive DEBCONF_NONINTERACTIVE_SEEN=true \
+			"$_dpkg" --configure -a || true
+	fi
+	if [ "$_proc_mounted" -eq 1 ]; then
+		umount "$_r/proc" 2>/dev/null || true
+	fi
+	if dpkg_needs_repair "$_r"; then
+		log "dpkg still needs attention; inside the container run: dpkg --configure -a"
+		return 0
+	fi
+	log "dpkg repair finished"
+}
+
+prepare_machine_root() {
+	_r=$1
+	_n=${2:-}
+	sync_host_resolv "$_r"
+	ensure_debian_apt_guards "$_r"
+	if [ ! -f "$_r/var/lib/dpkg/status" ]; then
+		return 0
+	fi
+	if [ -n "$_n" ] && is_booted "$_n"; then
+		if dpkg_needs_repair "$_r"; then
+			log "dpkg looks half-configured in $_n; stop the machine, then start or shell again to repair (or run: dpkg --configure -a)"
+		fi
+		return 0
+	fi
+	repair_dpkg_if_needed "$_r"
+}
+
 setup_common() {
 	_r=$1
 	_n=$2
 	mkdir -p "$_r/etc"
 	printf '%s\n' "$_n" > "$_r/etc/hostname"
-	if [ -f /etc/resolv.conf ]; then
-		cp /etc/resolv.conf "$_r/etc/resolv.conf" 2>/dev/null || true
-	fi
+	sync_host_resolv "$_r"
 }
 
 # A quiet inittab so `container start` on Alpine doesn't spawn host-style gettys.
@@ -499,6 +649,7 @@ cmd_create() {
 		*) die "unknown distro '$distro' (alpine, debian, ubuntu, arch, fedora, opensuse, void, nixos)" ;;
 	esac
 	setup_common "$root" "$name"
+	ensure_debian_apt_guards "$root"
 	ensure_user "$root"
 	write_meta "$name" "$distro" "$_net"
 	trap - EXIT
@@ -1038,6 +1189,7 @@ cmd_start() {
 	fi
 	# Drop stale state from a previous run that already exited.
 	clear_state "$name"
+	prepare_machine_root "$root" "$name"
 	ensure_rundir
 	_log=$LOGDIR/$name.log
 	_pf=$(pid_of "$name")
@@ -1142,6 +1294,7 @@ cmd_shell() {
 	valid_name "$name" || die "invalid machine name: $name"
 	root=$(root_of "$name")
 	[ -d "$root" ] || die "no such machine: $name"
+	prepare_machine_root "$root" "$name"
 	if [ "$_want_user" -eq 1 ]; then
 		HOST_UID=""; HOST_GID=""; HOST_USER="$_as_user"
 		host_caller
@@ -1215,6 +1368,7 @@ cmd_run() {
 	[ -d "$root" ] || die "no such machine: $name"
 	[ $# -gt 0 ] || die "usage: run <name> <app> [args...]"
 	# A stopped machine is fine: run is a one-off session, not `start`.
+	prepare_machine_root "$root" "$name"
 	# GUI binds — recover the compositor session if doas cleared the env.
 	_binds=""
 	_envs=""

@@ -110,17 +110,26 @@ stage2() {
 	mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs "$ROOT/run"
 	mkdir -p "$ROOT/run/lock" "$ROOT/run/user" "$ROOT/run/systemd"
 
-	# DNS + timezone follow the host.
-	# DNS + timezone follow the host.
-	if [ -f /etc/resolv.conf ]; then
-		if [ -L "$ROOT/etc/resolv.conf" ] || [ -f "$ROOT/etc/resolv.conf" ]; then
-			:
+	# DNS follows the host as a regular file, not a bind. Binding the host
+	# resolv.conf makes systemd-resolved's postinst fail (device busy /
+	# cannot replace with the stub symlink) and leaves apt/dpkg broken.
+	# A guest symlink to a stub resolver is also replaced, so DNS works
+	# even when that resolver is not running inside the container.
+	if [ -e /etc/resolv.conf ] || [ -L /etc/resolv.conf ]; then
+		mkdir -p "$ROOT/etc"
+		if [ -L "$ROOT/etc/resolv.conf" ]; then
+			rm -f "$ROOT/etc/resolv.conf"
 		fi
-		# Replace with a regular file we can bind over (symlink to stub resolvers break binds).
-		rm -f "$ROOT/etc/resolv.conf"
-		touch "$ROOT/etc/resolv.conf"
-		mount --bind /etc/resolv.conf "$ROOT/etc/resolv.conf" 2>/dev/null \
-			|| cp /etc/resolv.conf "$ROOT/etc/resolv.conf" 2>/dev/null || true
+		if mountpoint -q "$ROOT/etc/resolv.conf" 2>/dev/null; then
+			umount "$ROOT/etc/resolv.conf" 2>/dev/null || umount -l "$ROOT/etc/resolv.conf" 2>/dev/null || true
+		fi
+		if [ -L "$ROOT/etc/resolv.conf" ] || [ -d "$ROOT/etc/resolv.conf" ]; then
+			rm -f "$ROOT/etc/resolv.conf"
+		fi
+		if ! cp -L /etc/resolv.conf "$ROOT/etc/resolv.conf" 2>/dev/null; then
+			rm -f "$ROOT/etc/resolv.conf"
+			cat /etc/resolv.conf > "$ROOT/etc/resolv.conf" 2>/dev/null || true
+		fi
 	fi
 	if [ -e /etc/localtime ]; then
 		mkdir -p "$ROOT/etc"

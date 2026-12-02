@@ -1,5 +1,5 @@
 #!/bin/sh
-# vesper-ctl — system utility for VesperOS 4.0.0-beta2
+# vesper-ctl — system utility for VesperOS 4.0.0-beta3
 set -eu
 
 usage() {
@@ -38,7 +38,7 @@ cmd_version() {
 		. /etc/os-release
 		printf '%s\n' "${VERSION_ID:-${VERSION:-unknown}}"
 	else
-		printf '4.0.0-beta2\n'
+		printf '4.0.0-beta3\n'
 	fi
 }
 
@@ -80,7 +80,7 @@ cmd_info() {
 		. /etc/os-release
 		echo "$PRETTY_NAME"
 	else
-		echo "VesperOS 4.0.0-beta2 (Alpine-based)"
+		echo "VesperOS 4.0.0-beta3 (Alpine-based)"
 	fi
 	echo "Hostname : $(hostname 2>/dev/null || echo vesper)"
 	echo "Kernel   : $(uname -srm)"
