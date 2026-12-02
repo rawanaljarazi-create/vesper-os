@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Containers
+Comment=Create and manage VesperOS containers
+Exec=vesper-gui containers
+Icon=utilities-terminal
+Terminal=false
+Type=Application
+Categories=System;
+StartupNotify=true

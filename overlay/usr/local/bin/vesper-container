@@ -14,19 +14,28 @@ usage() {
 	cat <<'USAGE'
 vesper-ctl container — containers on VesperOS
 
-  vesper-ctl container create <name> [alpine|debian|ubuntu|arch|fedora]
+  vesper-ctl container create <name> [alpine|debian|ubuntu|arch|fedora|opensuse|void|nixos]
+                             [--net shared|private]
   vesper-ctl container list
-  vesper-ctl container start <name>
+  vesper-ctl container start <name> [--net shared|private]
   vesper-ctl container shell <name> [--user [name]]
   vesper-ctl container run <name> <app> [args...]
   vesper-ctl container stop <name>
   vesper-ctl container remove <name>
+  vesper-ctl container snapshot <name> [snap]
+  vesper-ctl container snapshots <name>
+  vesper-ctl container restore <name> <snap>
+  vesper-ctl container clone <name> <new-name>
+  vesper-ctl container shortcut <name> <app> [title]
+  vesper-ctl container shortcuts <name>
 
-Machines live in /var/lib/machines. The host network is shared.
-start boots the guest's own init (OpenRC or systemd). run launches a
-graphical app on the Hyprland desktop (Wayland, X11, PipeWire, /dev/dri).
-run starts the app as a non-root guest user matching the host uid (default 1000).
-shell is root by default; pass --user to enter as that guest user.
+Machines live in /var/lib/machines. The host network is shared by default.
+--net private gives the guest its own network namespace (loopback only in
+this preview; NAT is planned for 4.0 final). start boots the guest's own
+init (OpenRC or systemd). run launches a graphical app on the Hyprland
+desktop (Wayland, X11, PipeWire, /dev/dri) as a non-root guest user matching
+the host uid (default 1000). shell is root by default; pass --user to enter
+as that guest user. shortcut writes a fuzzel/desktop entry that calls run.
 USAGE
 }
 
@@ -208,8 +217,13 @@ machine_state() {
 }
 
 write_meta() {
-	# name distro
-	printf 'name=%s\ndistro=%s\ncreated=%s\n' "$1" "$2" "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date)" > "$(meta_of "$1")"
+	# name distro [network]
+	_net=${3:-shared}
+	case "$_net" in
+		private) _net=private ;;
+		*) _net=shared ;;
+	esac
+	printf 'name=%s\ndistro=%s\nnetwork=%s\ncreated=%s\n' "$1" "$2" "$_net" "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date)" > "$(meta_of "$1")"
 }
 
 read_meta_distro() {
@@ -217,6 +231,58 @@ read_meta_distro() {
 	if [ -f "$_m" ]; then
 		awk -F= '$1=="distro"{print $2; exit}' "$_m"
 	fi
+}
+
+read_meta_network() {
+	_m=$(meta_of "$1")
+	_n=shared
+	if [ -f "$_m" ]; then
+		_n=$(awk -F= '$1=="network"{print $2; exit}' "$_m")
+	fi
+	case "$_n" in
+		private) printf 'private\n' ;;
+		*) printf 'shared\n' ;;
+	esac
+}
+
+normalize_net() {
+	case "$1" in
+		private|priv|--private-network) printf 'private\n' ;;
+		shared|host|"" ) printf 'shared\n' ;;
+		*) die "network must be shared or private (got: $1)" ;;
+	esac
+}
+
+# Require the machine to be stopped (no boot, no one-off session).
+require_stopped() {
+	if is_booted "$1"; then
+		die "machine $1 is running; stop it first"
+	fi
+	if is_session "$1"; then
+		die "machine $1 is in use (temporary session); exit the shell first"
+	fi
+}
+
+SNAPROOT=${VESPER_SNAPSHOTS:-$MACHINES/.snapshots}
+
+host_home() {
+	_u=${SUDO_USER:-${DOAS_USER:-}}
+	_h=""
+	if [ -n "$_u" ] && [ "$_u" != "root" ]; then
+		_h=$(awk -F: -v u="$_u" '$1==u{print $6; exit}' /etc/passwd 2>/dev/null || true)
+	fi
+	if [ -z "$_h" ] || [ "$_h" = /root ]; then
+		if [ -d /home/vesper ]; then
+			_h=/home/vesper
+		else
+			_h=${HOME:-/root}
+		fi
+	fi
+	printf '%s\n' "$_h"
+}
+
+host_desktop_dir() {
+	printf '%s/.local/share/applications\n' "$(host_home)"
 }
 
 # Add $2 (login) to group $3 in $1/etc/group if that group exists.
@@ -335,8 +401,32 @@ INIT
 
 cmd_create() {
 	name=${1:-}
-	distro=${2:-alpine}
-	[ -n "$name" ] || { usage; die "usage: create <name> [alpine|debian|ubuntu|arch|fedora]"; }
+	shift 2>/dev/null || true
+	distro=alpine
+	_net=shared
+	_got_distro=0
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--net|--network)
+				[ $# -ge 2 ] || die "option $1 needs an argument"
+				_net=$(normalize_net "$2")
+				shift 2
+				;;
+			--net=*|--network=*) _net=$(normalize_net "${1#*=}"); shift ;;
+			--private-network) _net=private; shift ;;
+			-*) die "unknown option: $1" ;;
+			*)
+				if [ "$_got_distro" -eq 0 ]; then
+					distro=$1
+					_got_distro=1
+					shift
+				else
+					die "unexpected argument: $1"
+				fi
+				;;
+		esac
+	done
+	[ -n "$name" ] || { usage; die "usage: create <name> [distro] [--net shared|private]"; }
 	valid_name "$name" || die "invalid machine name: $name"
 	distro=$(printf '%s' "$distro" | tr '[:upper:]' '[:lower:]')
 	root=$(root_of "$name")
@@ -352,13 +442,16 @@ cmd_create() {
 		ubuntu) create_debian "$root" "$name" ubuntu ;;
 		arch) create_arch "$root" "$name" ;;
 		fedora) create_fedora "$root" "$name" ;;
-		*) die "unknown distro '$distro' (alpine, debian, ubuntu, arch, fedora)" ;;
+		opensuse|suse|tumbleweed) distro=opensuse; create_opensuse "$root" "$name" ;;
+		void) create_void "$root" "$name" ;;
+		nixos|nix) distro=nixos; create_nixos "$root" "$name" ;;
+		*) die "unknown distro '$distro' (alpine, debian, ubuntu, arch, fedora, opensuse, void, nixos)" ;;
 	esac
 	setup_common "$root" "$name"
 	ensure_user "$root"
-	write_meta "$name" "$distro"
+	write_meta "$name" "$distro" "$_net"
 	trap - EXIT
-	log "created $name ($distro) in $root"
+	log "created $name ($distro, net=$_net) in $root"
 }
 
 create_alpine() {
@@ -734,6 +827,113 @@ create_fedora() {
 	rm -rf "$_work"
 }
 
+create_opensuse() {
+	root=$1
+	name=$2
+	command -v tar >/dev/null 2>&1 || die "tar not found"
+	mkdir -p "$root"
+	_work=$(mktemp -d /tmp/vesper-opensuse.XXXXXX) || die "mktemp failed"
+	_idx="https://download.opensuse.org/repositories/Virtualization:/containers:/images:/openSUSE-Tumbleweed/container/"
+	_page=$_work/index.html
+	_url=""
+	_img=""
+	if [ -n "${VESPER_OPENSUSE_IMAGE:-}" ] && [ -f "$VESPER_OPENSUSE_IMAGE" ]; then
+		_img=$(basename -- "$VESPER_OPENSUSE_IMAGE")
+		cp -- "$VESPER_OPENSUSE_IMAGE" "$_work/$_img" || { rm -rf "$_work"; die "failed to copy openSUSE image"; }
+	else
+		# Prefer the unversioned LXC symlink, then the latest x86_64 LXC tarball.
+		if _fetch "$_idx" "$_page" 2>/dev/null; then
+			if grep -q 'opensuse-tumbleweed-image.x86_64-lxc.tar.xz' "$_page"; then
+				_img=opensuse-tumbleweed-image.x86_64-lxc.tar.xz
+			else
+				_img=$(grep -oE 'opensuse-tumbleweed-image\.x86_64-[^"<> ]*-lxc[^"<> ]*\.tar\.xz' "$_page" | grep -v '\.sha256' | head -n1)
+			fi
+			[ -n "$_img" ] && _url="${_idx}${_img}"
+		fi
+		[ -n "${_url:-}" ] || { rm -rf "$_work"; die "could not find an openSUSE Tumbleweed LXC image"; }
+		log "downloading $_img"
+		_fetch "$_url" "$_work/$_img" || { rm -rf "$_work"; die "openSUSE image download failed"; }
+	fi
+	log "unpacking openSUSE Tumbleweed image"
+	# LXC tarballs are a rootfs; some builds are OCI/docker-save.
+	if tar -tf "$_work/$_img" 2>/dev/null | grep -q '^\./etc/os-release\|^etc/os-release\|^\./usr/\|^usr/'; then
+		tar -C "$root" -xf "$_work/$_img" || { rm -rf "$_work"; die "openSUSE tarball extract failed"; }
+	else
+		mkdir -p "$_work/img"
+		tar -C "$_work/img" -xf "$_work/$_img" 2>/dev/null || true
+		if ! extract_container_image "$_work/img" "$root"; then
+			# maybe the tarball has a single top-level dir
+			_src=$(find "$_work/img" -mindepth 1 -maxdepth 1 -type d | head -n1)
+			if [ -n "$_src" ] && [ -d "$_src/etc" ]; then
+				tar -C "$_src" -cf - . | tar -C "$root" -xf -
+			else
+				rm -rf "$_work"
+				die "unrecognized openSUSE image layout"
+			fi
+		fi
+	fi
+	rm -rf "$_work"
+}
+
+create_void() {
+	root=$1
+	name=$2
+	command -v tar >/dev/null 2>&1 || die "tar not found"
+	mkdir -p "$root"
+	_work=$(mktemp -d /tmp/vesper-void.XXXXXX) || die "mktemp failed"
+	_idx="https://repo-default.voidlinux.org/live/current/"
+	_page=$_work/index.html
+	_img=""
+	if [ -n "${VESPER_VOID_IMAGE:-}" ] && [ -f "$VESPER_VOID_IMAGE" ]; then
+		_img=$(basename -- "$VESPER_VOID_IMAGE")
+		cp -- "$VESPER_VOID_IMAGE" "$_work/$_img" || { rm -rf "$_work"; die "failed to copy Void image"; }
+	else
+		if _fetch "$_idx" "$_page" 2>/dev/null; then
+			_img=$(grep -oE 'void-x86_64-ROOTFS-[0-9]+\.tar\.xz' "$_page" | head -n1)
+		fi
+		[ -n "$_img" ] || _img=void-x86_64-ROOTFS-20250202.tar.xz
+		log "downloading $_img"
+		_fetch "${_idx}${_img}" "$_work/$_img" || { rm -rf "$_work"; die "Void rootfs download failed"; }
+	fi
+	log "unpacking Void Linux rootfs"
+	tar -C "$root" -xf "$_work/$_img" || { rm -rf "$_work"; die "Void tarball extract failed"; }
+	rm -rf "$_work"
+}
+
+create_nixos() {
+	root=$1
+	name=$2
+	command -v tar >/dev/null 2>&1 || die "tar not found"
+	mkdir -p "$root"
+	_work=$(mktemp -d /tmp/vesper-nixos.XXXXXX) || die "mktemp failed"
+	_tar=$_work/nixos-system-x86_64-linux.tar.xz
+	if [ -n "${VESPER_NIXOS_IMAGE:-}" ] && [ -f "$VESPER_NIXOS_IMAGE" ]; then
+		cp -- "$VESPER_NIXOS_IMAGE" "$_tar" || { rm -rf "$_work"; die "failed to copy NixOS image"; }
+	else
+		# Hydra "latest finished" container tarball for x86_64.
+		_url="https://hydra.nixos.org/job/nixos/trunk-combined/nixos.containerTarball.x86_64-linux/latest/download-by-type/file/system-tarball"
+		log "downloading NixOS container tarball (Hydra)"
+		_fetch "$_url" "$_tar" || { rm -rf "$_work"; die "NixOS container tarball download failed (Hydra latest-finished)"; }
+	fi
+	log "unpacking NixOS container tarball"
+	tar -C "$root" -xf "$_tar" || { rm -rf "$_work"; die "NixOS tarball extract failed"; }
+	# nspawn/start looks for /sbin/init; Hydra tarballs often use /init.
+	if [ ! -e "$root/sbin/init" ] && [ -e "$root/init" ]; then
+		mkdir -p "$root/sbin"
+		ln -sf /init "$root/sbin/init"
+	fi
+	if [ ! -e "$root/etc/os-release" ]; then
+		mkdir -p "$root/etc"
+		if [ -e "$root/usr/lib/os-release" ]; then
+			ln -sf ../usr/lib/os-release "$root/etc/os-release" 2>/dev/null || \
+				cp "$root/usr/lib/os-release" "$root/etc/os-release"
+		else
+			printf 'NAME=NixOS\nID=nixos\nVERSION_ID=container\n' > "$root/etc/os-release"
+		fi
+	fi
+	rm -rf "$_work"
+}
+
 cmd_list() {
 	# Never elevates; rundir and state files are world-readable.
 	mkdir -p "$MACHINES" 2>/dev/null || true
@@ -753,11 +953,31 @@ cmd_list() {
 }
 
 cmd_start() {
+	_net=""
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--net|--network)
+				[ $# -ge 2 ] || die "option $1 needs an argument"
+				_net=$(normalize_net "$2")
+				shift 2
+				;;
+			--net=*|--network=*) _net=$(normalize_net "${1#*=}"); shift ;;
+			--private-network) _net=private; shift ;;
+			-*) die "unknown option: $1" ;;
+			*) break ;;
+		esac
+	done
 	name=${1:-}
-	[ -n "$name" ] || die "usage: start <name>"
+	[ -n "$name" ] || die "usage: start <name> [--net shared|private]"
 	valid_name "$name" || die "invalid machine name: $name"
 	root=$(root_of "$name")
 	[ -d "$root" ] || die "no such machine: $name"
+	[ -n "$_net" ] || _net=$(read_meta_network "$name")
+	_netflag=""
+	if [ "$_net" = private ]; then
+		_netflag=--private-network
+		log "using private network namespace (loopback only)"
+	fi
 	if is_booted "$name"; then
 		log "machine $name is already running"
 		return 0
@@ -775,9 +995,11 @@ cmd_start() {
 	# --pid-file is written by vesper-nspawn immediately before exec unshare,
 	# so we record the real supervisor pid rather than a wrapper/doas pid.
 	if command -v setsid >/dev/null 2>&1 && setsid -f true >/dev/null 2>&1; then
-		setsid -f "$NSPAWN" -D "$root" -M "$name" --boot --pid-file "$_pf" </dev/null >>"$_log" 2>&1
+		# shellcheck disable=SC2086
+		setsid -f "$NSPAWN" -D "$root" -M "$name" --boot $_netflag --pid-file "$_pf" </dev/null >>"$_log" 2>&1
 	else
-		nohup "$NSPAWN" -D "$root" -M "$name" --boot --pid-file "$_pf" </dev/null >>"$_log" 2>&1 &
+		# shellcheck disable=SC2086
+		nohup "$NSPAWN" -D "$root" -M "$name" --boot $_netflag --pid-file "$_pf" </dev/null >>"$_log" 2>&1 &
 	fi
 	chmod 0644 "$_log" "$_pf" 2>/dev/null || true
 	# Wait ~2s for init to come up (or die).
@@ -965,6 +1187,174 @@ cmd_run() {
 	exec "$NSPAWN" -D "$root" -M "$name" -u "$_user" $_binds $_envs "$@"
 }
 
+write_shortcut_file() {
+	# name app title [icon]
+	_n=$1
+	_app=$2
+	_title=${3:-$_app}
+	_icon=${4:-application-x-executable}
+	_dir=$(host_desktop_dir)
+	mkdir -p "$_dir"
+	_safe=$(printf '%s-%s' "$_n" "$_app" | tr -c 'A-Za-z0-9._-' '-')
+	_file="$_dir/vesper-$_safe.desktop"
+	# Exec must stay simple so fuzzel/desktop files can launch via doas.
+	cat > "$_file" <<EOF
+[Desktop Entry]
+Name=$_title ($_n)
+Comment=Run $_title in the $_n container
+Exec=vesper-ctl container run $_n $_app
+Icon=$_icon
+Terminal=false
+Type=Application
+Categories=Utility;
+StartupNotify=true
+EOF
+	chmod 0644 "$_file" 2>/dev/null || true
+	printf '%s\n' "$_file"
+}
+
+cmd_shortcut() {
+	name=${1:-}
+	app=${2:-}
+	title=${3:-$app}
+	[ -n "$name" ] && [ -n "$app" ] || die "usage: shortcut <name> <app> [title]"
+	valid_name "$name" || die "invalid machine name: $name"
+	root=$(root_of "$name")
+	[ -d "$root" ] || die "no such machine: $name"
+	_file=$(write_shortcut_file "$name" "$app" "$title")
+	log "desktop entry: $_file"
+}
+
+cmd_shortcuts() {
+	name=${1:-}
+	[ -n "$name" ] || die "usage: shortcuts <name>"
+	valid_name "$name" || die "invalid machine name: $name"
+	root=$(root_of "$name")
+	[ -d "$root" ] || die "no such machine: $name"
+	_count=0
+	for _df in "$root/usr/share/applications/"*.desktop "$root/usr/local/share/applications/"*.desktop; do
+		[ -f "$_df" ] || continue
+		if grep -qE '^(NoDisplay|Hidden)=true' "$_df" 2>/dev/null; then
+			continue
+		fi
+		if grep -qE '^Type=' "$_df" && ! grep -qE '^Type=Application' "$_df"; then
+			continue
+		fi
+		_name=$(awk -F= '/^Name=/{print substr($0,6); exit}' "$_df")
+		_exec=$(awk -F= '/^Exec=/{print substr($0,6); exit}' "$_df")
+		_icon=$(awk -F= '/^Icon=/{print substr($0,6); exit}' "$_df")
+		[ -n "$_exec" ] || continue
+		# First argv of Exec, drop field codes and wrappers like env.
+		_app=$(printf '%s\n' "$_exec" | awk '{
+			for (i=1;i<=NF;i++) {
+				if ($i=="env" || index($i,"=") || $i=="sh" || $i=="-c") continue
+				gsub(/^.*\//,"",$i)
+				print $i
+				exit
+			}
+		}')
+		[ -n "$_app" ] || continue
+		[ -n "$_name" ] || _name=$_app
+		case "$_icon" in
+			/*|*)
+				# Host may not have the guest icon path; keep icon names only.
+				case "$_icon" in
+					/*) _icon=application-x-executable ;;
+				esac
+				;;
+		esac
+		write_shortcut_file "$name" "$_app" "$_name" "${_icon:-application-x-executable}" >/dev/null
+		_count=$((_count + 1))
+	done
+	log "wrote $_count desktop entries under $(host_desktop_dir)"
+}
+
+cmd_snapshot() {
+	name=${1:-}
+	snap=${2:-}
+	[ -n "$name" ] || die "usage: snapshot <name> [snap]"
+	valid_name "$name" || die "invalid machine name: $name"
+	[ -n "$snap" ] || snap=$(date -u +%Y%m%dT%H%M%SZ 2>/dev/null || date +%Y%m%d%H%M%S)
+	valid_name "$snap" || die "invalid snapshot name: $snap"
+	root=$(root_of "$name")
+	[ -d "$root" ] || die "no such machine: $name"
+	require_stopped "$name"
+	command -v rsync >/dev/null 2>&1 || die "rsync not found"
+	_dest="$SNAPROOT/$name/$snap"
+	if [ -e "$_dest" ]; then
+		die "snapshot '$snap' already exists for $name"
+	fi
+	mkdir -p "$SNAPROOT/$name"
+	log "snapshot $name -> $snap"
+	rsync -aHAX --numeric-ids "$root/" "$_dest/" || { rm -rf "$_dest"; die "snapshot rsync failed"; }
+	printf 'name=%s\nsnapshot=%s\ncreated=%s\n' "$name" "$snap" "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date)" > "$_dest/.vesper-snapshot"
+	log "snapshot saved at $_dest"
+}
+
+cmd_snapshots() {
+	name=${1:-}
+	[ -n "$name" ] || die "usage: snapshots <name>"
+	valid_name "$name" || die "invalid machine name: $name"
+	[ -d "$(root_of "$name")" ] || die "no such machine: $name"
+	printf '%-24s %s\n' SNAPSHOT PATH
+	if [ ! -d "$SNAPROOT/$name" ]; then
+		return 0
+	fi
+	for _d in "$SNAPROOT/$name"/*; do
+		[ -d "$_d" ] || continue
+		printf '%-24s %s\n' "$(basename "$_d")" "$_d"
+	done
+}
+
+cmd_restore() {
+	name=${1:-}
+	snap=${2:-}
+	[ -n "$name" ] && [ -n "$snap" ] || die "usage: restore <name> <snap>"
+	valid_name "$name" || die "invalid machine name: $name"
+	valid_name "$snap" || die "invalid snapshot name: $snap"
+	root=$(root_of "$name")
+	[ -d "$root" ] || die "no such machine: $name"
+	_src="$SNAPROOT/$name/$snap"
+	[ -d "$_src" ] || die "no such snapshot: $name/$snap"
+	require_stopped "$name"
+	command -v rsync >/dev/null 2>&1 || die "rsync not found"
+	log "restore $name from $snap"
+	rsync -aHAX --numeric-ids --delete --exclude=.vesper-snapshot "$_src/" "$root/" || die "restore rsync failed"
+	log "restored $name from $snap"
+}
+
+cmd_clone() {
+	src=${1:-}
+	dst=${2:-}
+	[ -n "$src" ] && [ -n "$dst" ] || die "usage: clone <name> <new-name>"
+	valid_name "$src" || die "invalid machine name: $src"
+	valid_name "$dst" || die "invalid machine name: $dst"
+	[ "$src" != "$dst" ] || die "clone source and destination must differ"
+	sroot=$(root_of "$src")
+	droot=$(root_of "$dst")
+	[ -d "$sroot" ] || die "no such machine: $src"
+	[ ! -e "$droot" ] || die "machine '$dst' already exists ($droot)"
+	require_stopped "$src"
+	command -v rsync >/dev/null 2>&1 || die "rsync not found"
+	mkdir -p "$MACHINES"
+	trap 'rm -rf -- "$droot"; trap - EXIT' EXIT
+	log "clone $src -> $dst"
+	rsync -aHAX --numeric-ids "$sroot/" "$droot/" || die "clone rsync failed"
+	setup_common "$droot" "$dst"
+	if [ -f "$droot/etc/machine-id" ]; then
+		# New identity; a 32-hex machine-id is what systemd expects.
+		_mid=$(cat /proc/sys/kernel/random/uuid 2>/dev/null | tr -d '-' )
+		[ -n "$_mid" ] || _mid=$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')
+		printf '%s\n' "$_mid" > "$droot/etc/machine-id"
+	fi
+	_dist=$(read_meta_distro "$src")
+	[ -n "$_dist" ] || _dist="-"
+	_net=$(read_meta_network "$src")
+	write_meta "$dst" "$_dist" "$_net"
+	trap - EXIT
+	log "cloned $src to $dst ($droot)"
+}
+
 cmd_remove() {
 	name=${1:-}
 	yes=${2:-}
@@ -1028,6 +1418,11 @@ case "$CMD" in
 		cmd_list
 		exit 0
 		;;
+	snapshots)
+		shift
+		cmd_snapshots "$@"
+		exit 0
+		;;
 esac
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -1042,6 +1437,12 @@ case "$CMD" in
 	run) shift; cmd_run "$@" ;;
 	stop) shift; cmd_stop "$@" ;;
 	remove|rm|delete) shift; cmd_remove "$@" ;;
+	snapshot) shift; cmd_snapshot "$@" ;;
+	snapshots) shift; cmd_snapshots "$@" ;;
+	restore) shift; cmd_restore "$@" ;;
+	clone) shift; cmd_clone "$@" ;;
+	shortcut) shift; cmd_shortcut "$@" ;;
+	shortcuts) shift; cmd_shortcuts "$@" ;;
 	*)
 		printf 'vesper-container: unknown command: %s\n' "$CMD" >&2
 		usage

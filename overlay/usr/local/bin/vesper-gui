@@ -166,6 +166,9 @@ def window_settings():
     def open_upd(_b):
         subprocess.Popen([sys.executable, sys.argv[0], "update"])
     box.pack_start(btn("Open system update", open_upd, accent=True), False, False, 0)
+    def open_ct(_b):
+        subprocess.Popen([sys.executable, sys.argv[0], "containers"])
+    box.pack_start(btn("Open containers", open_ct), False, False, 0)
     ch_lab = Gtk.Label(label="Update channel: …", xalign=0)
     ch_lab.get_style_context().add_class("muted")
     box.pack_start(ch_lab, False, False, 0)
@@ -518,6 +521,166 @@ def window_store():
     return win
 
 
+# ---------- Containers ----------
+def window_containers():
+    win = Gtk.Window(title="VesperOS Containers")
+    win.set_default_size(720, 520)
+    win.connect("destroy", Gtk.main_quit)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=12)
+    win.add(box)
+    status = Gtk.Label(label="Containers on this system.", xalign=0)
+    status.get_style_context().add_class("accent")
+    box.pack_start(status, False, False, 0)
+    hint = Gtk.Label(
+        label="run launches a GUI app on the Hyprland desktop. shortcut adds it to fuzzel.",
+        xalign=0,
+    )
+    hint.get_style_context().add_class("muted")
+    box.pack_start(hint, False, False, 0)
+    sc, buf = text_view("Loading…\n")
+    box.pack_start(sc, True, True, 0)
+
+    form = Gtk.Box(spacing=8)
+    box.pack_start(form, False, False, 0)
+    name_e = Gtk.Entry()
+    name_e.set_placeholder_text("name")
+    dist_e = Gtk.Entry()
+    dist_e.set_placeholder_text("distro (alpine, fedora, opensuse, void, nixos, …)")
+    app_e = Gtk.Entry()
+    app_e.set_placeholder_text("app (for run / shortcut)")
+    form.pack_start(name_e, True, True, 0)
+    form.pack_start(dist_e, True, True, 0)
+    form.pack_start(app_e, True, True, 0)
+
+    row = Gtk.Box(spacing=8)
+    box.pack_start(row, False, False, 0)
+    row2 = Gtk.Box(spacing=8)
+    box.pack_start(row2, False, False, 0)
+
+    def append(text):
+        end = buf.get_end_iter()
+        buf.insert(end, text)
+
+    def set_status(t):
+        status.set_text(t)
+
+    def machine():
+        return name_e.get_text().strip()
+
+    def refresh(_b=None):
+        def work():
+            rc, out = run_cmd(["vesper-ctl", "container", "list"], timeout=20)
+            GLib.idle_add(buf.set_text, out or "(no output)\n")
+            GLib.idle_add(set_status, "Container list." if rc == 0 else "List failed.")
+        threading.Thread(target=work, daemon=True).start()
+
+    def need_name():
+        n = machine()
+        if not n:
+            set_status("Enter a container name.")
+            return ""
+        return n
+
+    def run_admin(args, label):
+        def work():
+            GLib.idle_add(set_status, label)
+            rc, out = run_cmd(admin_cmd(["vesper-ctl", "container"] + args), timeout=600)
+            GLib.idle_add(append, out + "\n")
+            GLib.idle_add(set_status, f"{label} done." if rc == 0 else f"{label} failed (exit {rc}).")
+            crc, cout = run_cmd(["vesper-ctl", "container", "list"], timeout=20)
+            if crc == 0:
+                GLib.idle_add(buf.set_text, (cout or "") + ("\n" + out if out else ""))
+        threading.Thread(target=work, daemon=True).start()
+
+    def do_create(_b):
+        n = need_name()
+        if not n:
+            return
+        dist = dist_e.get_text().strip() or "alpine"
+        run_admin(["create", n, dist], f"Creating {n}")
+
+    def do_start(_b):
+        n = need_name()
+        if n:
+            run_admin(["start", n], f"Starting {n}")
+
+    def do_stop(_b):
+        n = need_name()
+        if n:
+            run_admin(["stop", n], f"Stopping {n}")
+
+    def do_remove(_b):
+        n = need_name()
+        if n:
+            run_admin(["remove", n, "--yes"], f"Removing {n}")
+
+    def do_run(_b):
+        n = need_name()
+        app = app_e.get_text().strip()
+        if not n:
+            return
+        if not app:
+            set_status("Enter an app name to run.")
+            return
+        run_admin(["run", n, app], f"Running {app} in {n}")
+
+    def do_shortcut(_b):
+        n = need_name()
+        app = app_e.get_text().strip()
+        if not n:
+            return
+        if not app:
+            set_status("Enter an app name for the shortcut.")
+            return
+        run_admin(["shortcut", n, app], f"Adding shortcut for {app}")
+
+    def do_shortcuts(_b):
+        n = need_name()
+        if n:
+            run_admin(["shortcuts", n], f"Scanning apps in {n}")
+
+    def do_snapshot(_b):
+        n = need_name()
+        if n:
+            run_admin(["snapshot", n], f"Snapshot {n}")
+
+    def do_clone(_b):
+        n = need_name()
+        dest = dist_e.get_text().strip()
+        if not n:
+            return
+        if not dest:
+            set_status("Enter the new name in the distro field to clone.")
+            return
+        run_admin(["clone", n, dest], f"Cloning {n} to {dest}")
+
+    def do_shell(_b):
+        n = need_name()
+        if not n:
+            return
+        term = shutil_which("foot") or shutil_which("xterm") or shutil_which("kitty")
+        if not term:
+            set_status("No terminal found (foot).")
+            return
+        subprocess.Popen([term, "-e", "vesper-ctl", "container", "shell", n])
+
+    row.pack_start(btn("Refresh", refresh), False, False, 0)
+    row.pack_start(btn("Create", do_create, accent=True), False, False, 0)
+    row.pack_start(btn("Start", do_start), False, False, 0)
+    row.pack_start(btn("Stop", do_stop), False, False, 0)
+    row.pack_start(btn("Shell", do_shell), False, False, 0)
+    row.pack_start(btn("Run app", do_run, accent=True), False, False, 0)
+    row2.pack_start(btn("Shortcut", do_shortcut), False, False, 0)
+    row2.pack_start(btn("Scan apps", do_shortcuts), False, False, 0)
+    row2.pack_start(btn("Snapshot", do_snapshot), False, False, 0)
+    row2.pack_start(btn("Clone", do_clone), False, False, 0)
+    row2.pack_start(btn("Remove", do_remove), False, False, 0)
+
+    refresh()
+    win.show_all()
+    return win
+
+
 def main():
     os.environ.setdefault("GTK_THEME", "Vesper:dark")
     apply_css()
@@ -526,6 +689,8 @@ def main():
         window_update()
     elif mode in ("store", "apk", "apps"):
         window_store()
+    elif mode in ("containers", "container", "machines"):
+        window_containers()
     else:
         window_settings()
     Gtk.main()

@@ -1,5 +1,5 @@
 #!/bin/sh
-# vesper-ctl — system utility for VesperOS 3.0.6
+# vesper-ctl — system utility for VesperOS 4.0.0-preview1
 set -eu
 
 usage() {
@@ -21,7 +21,8 @@ vesper-ctl — VesperOS control
                              show or switch the update channel
   vesper-ctl store                open the app store
   vesper-ctl sound                audio diagnostic (cards, pipewire, groups)
-  vesper-ctl container create <name> [alpine|debian|ubuntu|arch|fedora]
+  vesper-ctl containers           open the container manager
+  vesper-ctl container create <name> [alpine|debian|ubuntu|arch|fedora|opensuse|void|nixos]
   vesper-ctl container list       list machines in /var/lib/machines
   vesper-ctl container start <name>
   vesper-ctl container shell <name> [--user [name]]
@@ -37,7 +38,7 @@ cmd_version() {
 		. /etc/os-release
 		printf '%s\n' "${VERSION_ID:-${VERSION:-unknown}}"
 	else
-		printf '3.0.6\n'
+		printf '4.0.0-preview1\n'
 	fi
 }
 
@@ -79,7 +80,7 @@ cmd_info() {
 		. /etc/os-release
 		echo "$PRETTY_NAME"
 	else
-		echo "VesperOS 3.0.6 (Alpine-based)"
+		echo "VesperOS 4.0.0-preview1 (Alpine-based)"
 	fi
 	echo "Hostname : $(hostname 2>/dev/null || echo vesper)"
 	echo "Kernel   : $(uname -srm)"
@@ -251,7 +252,7 @@ case "$cmd" in
 		echo "vesper-install not found" >&2
 		exit 1
 		;;
-	settings|update|store)
+	settings|update|store|containers)
 		if [ -x /usr/local/bin/vesper-gui ]; then
 			exec /usr/local/bin/vesper-gui "$cmd"
 		fi

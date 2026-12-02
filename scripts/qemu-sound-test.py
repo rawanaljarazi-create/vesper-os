@@ -10,7 +10,7 @@ import time
 
 
 def main() -> int:
-    iso = sys.argv[1] if len(sys.argv) > 1 else "/workspace/vesper-os/releases/vesperos-3.0.6-x86_64.iso"
+    iso = sys.argv[1] if len(sys.argv) > 1 else "/workspace/vesper-os/releases/vesperos-4.0.0-preview1-x86_64.iso"
     timeout = float(os.environ.get("VESPER_QEMU_TIMEOUT", "240"))
     log_path = sys.argv[2] if len(sys.argv) > 2 else "/workspace/vesper-os/stage/qemu-sound.log"
 
@@ -160,9 +160,9 @@ def main() -> int:
 
     ok = True
     reasons = []
-    if "PRETTY_NAME=" not in data or "VesperOS 3.0.6" not in data:
+    if "PRETTY_NAME=" not in data or "VesperOS 4.0.0-preview1" not in data:
         ok = False
-        reasons.append("os-release did not report VesperOS 3.0.6")
+        reasons.append("os-release did not report VesperOS 4.0.0-preview1")
     if "PIPEWIRE=missing" in data:
         ok = False
         reasons.append("pipewire process did not start")
