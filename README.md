@@ -1,5 +1,7 @@
 # VesperOS beta
 
+WARNING: If you have made a hotswap container, make sure to always hit the hotswap checkbox THEN start, OR click Enter (Hotswap).
+
 This repository is the **beta channel** for VesperOS.
 
 On an installed VesperOS system, `vesper-update` follows this repo when the
