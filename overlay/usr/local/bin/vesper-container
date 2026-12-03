@@ -762,6 +762,9 @@ cmd_create() {
 	ensure_debian_apt_guards "$root"
 	ensure_user "$root"
 	write_meta "$name" "$distro" "$_net" "$_hotswap"
+	if [ "$_hotswap" = 1 ]; then
+		ensure_hotswap_getty "$root"
+	fi
 	trap - EXIT
 	log "created $name ($distro, net=$_net, hotswap=$_hotswap) in $root"
 }
@@ -820,6 +823,9 @@ create_debian() {
 				|| die "debootstrap debian failed"
 		fi
 	fi
+	# systemd-sysv / login are usually present; dbus and libpam-systemd
+	# are not in minbase and are needed for a TTY login once we hotswap.
+	install_guest_login_pkgs "$root"
 }
 
 ensure_ubuntu_keyring() {
@@ -1137,6 +1143,8 @@ create_fedora() {
 		die "unrecognized Fedora image layout (need OCI index.json + layer blobs, or a Docker manifest / layer.tar)"
 	fi
 	rm -rf "$_work"
+	# Official Fedora container images ship agetty but not /bin/login.
+	install_guest_login_pkgs "$root"
 }
 
 create_opensuse() {
@@ -1280,8 +1288,168 @@ pick_hotswap_vt() {
 	return 1
 }
 
+# Mount proc/dev briefly so a chroot package manager can run, then unmount.
+_chroot_with_proc() {
+	_cr=$1
+	shift
+	_mounted=""
+	if [ ! -e "$_cr/proc/self" ]; then
+		mkdir -p "$_cr/proc"
+		if mount -t proc -o nosuid,noexec,nodev proc "$_cr/proc" 2>/dev/null; then
+			_mounted="$_cr/proc"
+		fi
+	fi
+	if [ ! -e "$_cr/dev/null" ]; then
+		mkdir -p "$_cr/dev"
+		if mount --bind /dev "$_cr/dev" 2>/dev/null; then
+			_mounted="$_cr/dev $_mounted"
+		fi
+	fi
+	if [ -f /etc/resolv.conf ]; then
+		if [ -L "$_cr/etc/resolv.conf" ] && [ ! -e "$_cr/etc/resolv.conf" ]; then
+			rm -f "$_cr/etc/resolv.conf"
+			cp -L /etc/resolv.conf "$_cr/etc/resolv.conf" 2>/dev/null || true
+		elif [ ! -e "$_cr/etc/resolv.conf" ] || [ ! -s "$_cr/etc/resolv.conf" ]; then
+			cp -L /etc/resolv.conf "$_cr/etc/resolv.conf" 2>/dev/null || true
+		fi
+	fi
+	chroot "$_cr" "$@"
+	_crc=$?
+	for _m in $_mounted; do
+		umount "$_m" 2>/dev/null || true
+	done
+	return $_crc
+}
+
+guest_pkg_installed() {
+	_gr=$1
+	_gp=$2
+	if [ -x "$_gr/usr/bin/dpkg-query" ] || [ -x "$_gr/bin/dpkg-query" ]; then
+		_chroot_with_proc "$_gr" dpkg-query -W -f '${Status}' "$_gp" 2>/dev/null | grep -q 'ok installed'
+		return $?
+	fi
+	if [ -x "$_gr/usr/bin/rpm" ]; then
+		_chroot_with_proc "$_gr" rpm -q "$_gp" >/dev/null 2>&1
+		return $?
+	fi
+	return 1
+}
+
+# Fedora container images omit /bin/login (util-linux-login). Debian minbase
+# may omit dbus / libpam-systemd. Idempotent; safe to call on every start.
+install_guest_login_pkgs() {
+	_ir=$1
+	[ -d "$_ir" ] || return 0
+	if [ -x "$_ir/usr/bin/apt-get" ] || [ -f "$_ir/var/lib/dpkg/status" ]; then
+		_need=""
+		for _p in systemd-sysv login util-linux dbus libpam-systemd; do
+			if ! guest_pkg_installed "$_ir" "$_p"; then
+				_need="$_need $_p"
+			fi
+		done
+		if [ -n "$_need" ]; then
+			log "installing guest packages needed for TTY login:$_need"
+			if ! _chroot_with_proc "$_ir" env DEBIAN_FRONTEND=noninteractive apt-get update -qq; then
+				log "warning: apt-get update failed; TTY login packages may be missing"
+				return 0
+			fi
+			# shellcheck disable=SC2086
+			_chroot_with_proc "$_ir" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $_need \
+				|| log "warning: could not install$_need (TTY login may fail until they are present)"
+		fi
+		return 0
+	fi
+	if [ -x "$_ir/usr/bin/dnf5" ] || [ -x "$_ir/usr/bin/dnf" ] || [ -x "$_ir/usr/bin/microdnf" ]; then
+		if [ ! -x "$_ir/usr/bin/login" ] && [ ! -x "$_ir/bin/login" ]; then
+			# F41/F42 often split this as util-linux-login; F43 ships
+			# /usr/bin/login in the full util-linux package (core has only agetty).
+			log "installing util-linux (Fedora images omit /bin/login; getty then hangs after the username)"
+			_dnf=""
+			if [ -x "$_ir/usr/bin/dnf5" ]; then
+				_dnf=dnf5
+			elif [ -x "$_ir/usr/bin/dnf" ]; then
+				_dnf=dnf
+			else
+				_dnf=microdnf
+			fi
+			_ok=0
+			if [ "$_dnf" = dnf5 ]; then
+				_chroot_with_proc "$_ir" dnf5 -y --skip-unavailable install util-linux-login util-linux || true
+				if [ -x "$_ir/usr/bin/login" ] || [ -x "$_ir/bin/login" ]; then
+					_ok=1
+				fi
+			fi
+			if [ "$_ok" -eq 0 ]; then
+				for _pkg in util-linux-login util-linux; do
+					if _chroot_with_proc "$_ir" "$_dnf" -y install "$_pkg"; then
+						if [ -x "$_ir/usr/bin/login" ] || [ -x "$_ir/bin/login" ]; then
+							_ok=1
+							break
+						fi
+					fi
+				done
+			fi
+			if [ "$_ok" -eq 0 ] && [ ! -x "$_ir/usr/bin/login" ] && [ ! -x "$_ir/bin/login" ]; then
+				log "warning: could not install util-linux / util-linux-login; Fedora TTY login will hang after the username"
+			fi
+		fi
+	fi
+}
+
+relax_guest_pam_loginuid() {
+	_pr=$1
+	for _f in "$_pr/etc/pam.d/login" "$_pr/etc/pam.d/remote" \
+		"$_pr/etc/pam.d/system-auth" "$_pr/etc/pam.d/password-auth" \
+		"$_pr/etc/pam.d/postlogin"; do
+		[ -e "$_f" ] || continue
+		_tf=$_f
+		if [ -L "$_f" ]; then
+			_rel=$(readlink "$_f")
+			case "$_rel" in
+				/*) _tf="$_pr$_rel" ;;
+				*) _tf="$(dirname "$_f")/$_rel" ;;
+			esac
+			[ -f "$_tf" ] || continue
+		fi
+		grep -q 'pam_loginuid.so' "$_tf" 2>/dev/null || continue
+		sed -i -E 's/^([[:space:]]*session[[:space:]]+)required([[:space:]]+.*pam_loginuid\.so)/\1optional\2/' "$_tf" 2>/dev/null || true
+	done
+}
+
+ensure_guest_securetty() {
+	_sf=$1/etc/securetty
+	# Always (re)create or extend: Fedora's default lists only "console",
+	# so root is refused on tty1 after login is installed.
+	touch "$_sf" 2>/dev/null || return 0
+	[ -f "$_sf" ] || return 0
+	for _t in console tty0 tty1 tty2 tty3 ttyS0 pts/0 pts/1; do
+		grep -qx "$_t" "$_sf" 2>/dev/null || printf '%s\n' "$_t" >> "$_sf"
+	done
+}
+
+ensure_guest_hotswap_units() {
+	_ur=$1
+	[ -d "$_ur/etc/systemd" ] || [ -d "$_ur/usr/lib/systemd/system" ] || [ -d "$_ur/lib/systemd/system" ] || return 0
+	mkdir -p "$_ur/etc/systemd/system/getty.target.wants"
+	for _unit in console-getty.service getty@tty1.service; do
+		for _base in /usr/lib/systemd/system /lib/systemd/system; do
+			if [ -f "$_ur$_base/$_unit" ]; then
+				ln -sfn "$_base/$_unit" "$_ur/etc/systemd/system/getty.target.wants/$_unit"
+				break
+			fi
+		done
+	done
+	for _base in /usr/lib/systemd/system /lib/systemd/system; do
+		if [ -f "$_ur$_base/multi-user.target" ]; then
+			ln -sfn "$_base/multi-user.target" "$_ur/etc/systemd/system/default.target"
+			break
+		fi
+	done
+}
+
 ensure_hotswap_getty() {
 	_r=$1
+	[ -n "$_r" ] && [ -d "$_r" ] || return 0
 	if [ -f "$_r/etc/inittab" ]; then
 		if ! grep -qE '(^|/)(a?getty)([[:space:]]|$)' "$_r/etc/inittab" 2>/dev/null; then
 			if [ -x "$_r/sbin/getty" ] || [ -x "$_r/bin/getty" ]; then
@@ -1291,6 +1459,32 @@ ensure_hotswap_getty() {
 			fi
 		fi
 	fi
+	install_guest_login_pkgs "$_r"
+	if [ ! -f "$_r/etc/pam.d/login" ] && [ ! -L "$_r/etc/pam.d/login" ]; then
+		if [ -e "$_r/etc/pam.d/system-auth" ] || [ -L "$_r/etc/pam.d/system-auth" ] || [ -f "$_r/etc/authselect/system-auth" ]; then
+			mkdir -p "$_r/etc/pam.d"
+			printf '%s\n' \
+				'#%PAM-1.0' \
+				'# Provided by vesper-container for TTY hotswap.' \
+				'auth       include      system-auth' \
+				'account    include      system-auth' \
+				'password   include      system-auth' \
+				'session    include      system-auth' \
+				> "$_r/etc/pam.d/login"
+		elif [ -f "$_r/etc/pam.d/common-auth" ] || [ -L "$_r/etc/pam.d/common-auth" ]; then
+			mkdir -p "$_r/etc/pam.d"
+			printf '%s\n' \
+				'# Provided by vesper-container for TTY hotswap.' \
+				'@include common-auth' \
+				'@include common-account' \
+				'@include common-password' \
+				'@include common-session' \
+				> "$_r/etc/pam.d/login"
+		fi
+	fi
+	relax_guest_pam_loginuid "$_r"
+	ensure_guest_securetty "$_r"
+	ensure_guest_hotswap_units "$_r"
 }
 
 hotswap_restore() {
@@ -1324,7 +1518,7 @@ cmd_hotswap_supervise() {
 	chvt "$_vt" 2>/dev/null || true
 	# shellcheck disable=SC2086
 	"$NSPAWN" -D "$_root" -M "$_name" --boot --console "/dev/tty$_vt" $_netflag --pid-file "$_pf" \
-		<>"/dev/tty$_vt" >>"$_log" 2>&1 &
+		>>"$_log" 2>&1 </dev/null &
 	_sp=$!
 	_i=0
 	_pid=""

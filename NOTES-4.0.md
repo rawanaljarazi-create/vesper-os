@@ -1,5 +1,47 @@
 # VesperOS 4.0 handoff
 
+## 4.0.0-beta8 (3 Dec 2026, Asia/Amman)
+
+TTY hotswap login for Fedora and Debian, published on the beta repo as a
+normal (non-prerelease) release, `v4.0.0-beta8`. Ubuntu already worked on
+hardware. Applied to new images at create and to existing machines on
+hotswap start (idempotent).
+
+Root causes:
+- Fedora official container images ship `agetty` (`util-linux-core`) but not
+  `/bin/login`. After the username, getty execs login and appears to hang
+  (never reaches `Password:`). On Fedora 43 the file is in `util-linux`;
+  some releases split it as `util-linux-login`. Also `/etc/securetty` listed
+  only `console` (root would be refused on tty1), and `pam_loginuid` is
+  required (EPERM in a container can fail the session). There was no
+  `/etc/pam.d/login` until the package was installed. nss-systemd was not
+  the hang (files nss succeeds for local users).
+- Debian minbase already includes `systemd-sysv`, `login`, and `util-linux`,
+  but `getty@tty1.service` has `ConditionPathExists=/dev/tty0` and we only
+  bound `/dev/console` and `/dev/tty1`, so the enabled getty never started.
+  `console-getty` was not enabled. `dbus` and `libpam-systemd` were missing.
+  Default target was `graphical.target`.
+
+Fixes:
+- `ensure_hotswap_getty` installs `util-linux-login` or `util-linux` on
+  Fedora when `/bin/login` is missing, and `systemd-sysv`, `login`,
+  `util-linux`, `dbus`, `libpam-systemd` on Debian/Ubuntu when missing.
+- Relaxes `pam_loginuid` from required to optional, extends `/etc/securetty`
+  with tty0/tty1/console/pts, enables `console-getty` and `getty@tty1`,
+  sets default target to `multi-user`.
+- `vesper-nspawn --console` also binds the host tty as `/dev/tty0`, and
+  accepts a pty (`/dev/pts/N`) for tests.
+- Ships the earlier local change: nspawn stdin is `</dev/null` instead of
+  `<>/dev/tty$_vt` (the VT is already bound as the guest console). Ubuntu
+  continued to work with this.
+
+Verified on the box by booting the existing Fedora and Debian rootfs with
+`--boot --console` on a pty: after `root`, both reached `Password:`.
+Hardware GPU/VT hotswap itself was not re-tested here.
+
+ISO SHA256: `f6b9b6c49d4b6ed2b3687b7cb865113347d9ca54d6e5c171e1ab839633e2debe`  `vesperos-4.0.0-beta8-x86_64.iso`.
+
+
 ## 4.0.0-beta7 (2 Dec 2026, Asia/Amman)
 
 Only this fix, published on the beta repo as a normal (non-prerelease) release,
@@ -180,6 +222,7 @@ unchanged. `/etc/vesper/update-channel` is still excluded from updater rsync.
 - Hotswap desktop mode: a container DE/display manager on real hardware
   (GPU/input/seat passthrough: `/dev/dri`, `/dev/input`, `/dev/tty*`,
   `/run/udev`), with a TTY/Desktop mode selector. beta6 is TTY-only.
+  TTY login for Ubuntu/Fedora/Debian shipped in 4.0.0-beta8; do not redo it.
 
 Rollback / downgrade (`--rollback`, `--list-versions`, Settings Roll back)
 shipped in 4.0.0-beta5. Do not redo it Saturday.
@@ -218,4 +261,4 @@ Preview ISO SHA256:
 
     3ccaee64aa7be7d2523eef2c69ea2c8540b6b7f086b19144fd3f7b279aeb1d09  vesperos-4.0.0-preview1-x86_64.iso
 
-- Hotswap TTY login bug (reported beta7): typing root at the getty never reaches the password prompt; fix the console/VT wiring. Until then the docs/GUI should say hotswap is experimental (may not work) or that you need to create a user first.
+The OpenRouter key was deleted, so do not use FREE_LLM_API_KEY.

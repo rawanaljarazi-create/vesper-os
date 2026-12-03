@@ -401,9 +401,11 @@ setup_guest_dev() {
 	mknod -m 0666 "$ROOT/dev/tty"     c 5 0 2>/dev/null || true
 	if [ -n "${CONSOLE:-}" ] && [ -e "$CONSOLE" ]; then
 		rm -f "$ROOT/dev/console"
-		touch "$ROOT/dev/console" "$ROOT/dev/tty1"
+		touch "$ROOT/dev/console" "$ROOT/dev/tty1" "$ROOT/dev/tty0"
 		mount --bind "$CONSOLE" "$ROOT/dev/console" || die "console bind failed: $CONSOLE"
 		mount --bind "$CONSOLE" "$ROOT/dev/tty1" 2>/dev/null || true
+		# getty@tty1.service is conditioned on /dev/tty0 (Debian/Ubuntu).
+		mount --bind "$CONSOLE" "$ROOT/dev/tty0" 2>/dev/null || true
 		chmod 0620 "$ROOT/dev/console" 2>/dev/null || true
 	else
 		setup_private_console "$ROOT/dev/console" "$ROOT/dev/ptmx"
@@ -672,7 +674,7 @@ esac
 [ -d "$ROOT" ] || die "directory not found: $ROOT"
 if [ -n "${CONSOLE:-}" ]; then
 	case "$CONSOLE" in
-		/dev/tty[0-9]|/dev/tty[0-9][0-9]) ;;
+		/dev/tty[0-9]|/dev/tty[0-9][0-9]|/dev/pts/[0-9]|/dev/pts/[0-9][0-9]|/dev/pts/[0-9][0-9][0-9]) ;;
 		*) die "--console must be a host VT such as /dev/tty8" ;;
 	esac
 	[ -e "$CONSOLE" ] || die "console device not found: $CONSOLE"

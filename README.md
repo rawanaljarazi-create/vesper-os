@@ -26,16 +26,18 @@ See [Releases](https://github.com/rawanaljarazi-create/vesper-os-beta/releases).
 
 ## Current beta
 
-**[VesperOS 4.0.0-beta7](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-beta7)**
-(`vesperos-4.0.0-beta7-x86_64.iso`, ~672 MiB)
+**[VesperOS 4.0.0-beta8](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-beta8)**
+(`vesperos-4.0.0-beta8-x86_64.iso`, ~672 MiB)
 
 ```
-6ef29bebee878576a9a23ecfbcbc03cd6e0fb35659dea264fbd0ccf470bcf506  vesperos-4.0.0-beta7-x86_64.iso
+f6b9b6c49d4b6ed2b3687b7cb865113347d9ca54d6e5c171e1ab839633e2debe  vesperos-4.0.0-beta8-x86_64.iso
 ```
 
 ## Changelog
 
-> **Warning: hotswap is experimental.** As of 4.0.0-beta7, logging in to a hotswapped container may not work (the login can hang after you type the username). If you try it, create a regular user inside the container first (`useradd -m -G wheel <user>` and `passwd <user>` from `vesper-ctl container shell <name>`). If you get stuck, press Ctrl+Alt+F2 and run `doas vesper-ctl container stop <name>`. A fix is planned for 4.0 final.
+> **Hotswap status (TTY):** Ubuntu works on hardware. Fedora and Debian TTY login are fixed in 4.0.0-beta8 (Fedora images were missing `/bin/login`; Debian `getty@tty1` needs `/dev/tty0`, plus `dbus`/`libpam-systemd`). Desktop-mode hotswap is still deferred. If you get stuck, press Ctrl+Alt+F2 and run `doas vesper-ctl container stop <name>`.
+
+**[4.0.0-beta8](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-beta8)** — TTY hotswap login for Fedora and Debian: existing machines are repaired on hotswap start (idempotent). Fedora container images only ship `util-linux-core`/`agetty`, so getty hung after the username; beta8 installs `util-linux` (or `util-linux-login` when that package exists), relaxes `pam_loginuid`, and allows root on `tty1` in `/etc/securetty`. Debian minbase already has `systemd-sysv`/`login`, but `getty@tty1` is conditioned on `/dev/tty0` (now bound with the console) and often lacks `dbus` and `libpam-systemd` (installed on create and on hotswap start). `console-getty` is enabled and the default target is set to `multi-user`. Host nspawn stdin is `/dev/null` (the VT is bound as the guest console).
 
 **[4.0.0-beta7](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-beta7)** — After the Containers GUI confirm dialog, hotswap start now honors `--yes` (`start <name> --yes` was previously ignored) and is launched in a new session so stopping greetd cannot kill it.
 

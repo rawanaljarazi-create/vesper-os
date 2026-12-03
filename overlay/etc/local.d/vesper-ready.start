@@ -6,7 +6,7 @@ ver=""
 if [ -f /etc/os-release ]; then
 	ver=$(awk -F= '$1=="VERSION_ID"{v=$2; gsub(/"/,"",v); print v; exit}' /etc/os-release)
 fi
-ver=${ver:-4.0.0-beta7}
+ver=${ver:-4.0.0-beta8}
 
 if [ -e /run/vesper-live ] || [ -d /media/vesper-iso/live ] || [ -d /.live ]; then
 	msg="VesperOS ${ver} live is ready.  login: vesper / vesper"
