@@ -1,19 +1,25 @@
 #!/bin/sh
-# vesper-nightlight — warm the screen for the evening.
+# vesper-nightlight — warm the screen for the evening (Hyprland screen shader).
 #   vesper-nightlight [toggle|on|off|status|restore|waybar|swaync-state|swaync-toggle]
 # The choice is remembered in ~/.config/vesper/nightlight and restored at login.
 #
-# Uses wlsunset (or hyprsunset if present) via the gamma-control protocol.
-# Never uses a Hyprland screen shader or any layer-shell surface: a shader
-# can leave the desktop unable to accept clicks. Always start helpers
-# detached (setsid, no stdin) so waybar and swaync are not blocked.
+# Tint = compositor screen shader (works on every GPU/VM; gamma-control tools
+# such as wlsunset fail on drivers without a gamma LUT).
+#
+# NEVER signal waybar from here (pkill -RTMIN+N / kill -43): a real-time signal
+# deadlocks waybar's main thread and spins a worker at 100% CPU, which kills
+# every bar button ("nothing can be clicked"). The bar polls `waybar` below
+# (interval 2) and refreshes after its own click (exec-on-event).
 set -u
 state="${XDG_CONFIG_HOME:-$HOME/.config}/vesper/nightlight"
-# ~4000K, constant (no daytime schedule). Harmless if the tool is missing.
-temp=4000
-day=6500
+shader=/usr/share/vesper/hypr/nightlight.frag
 
 is_on() { [ -f "$state" ] && [ "$(cat "$state" 2>/dev/null)" = on ]; }
+
+save() {
+	mkdir -p "$(dirname "$state")"
+	printf '%s\n' "$1" > "$state"
+}
 
 notify() {
 	command -v notify-send >/dev/null 2>&1 || return 0
@@ -23,90 +29,25 @@ notify() {
 		</dev/null >/dev/null 2>&1 &
 }
 
-# Drop a leftover 4.0.x screen shader so an updated session becomes clickable.
-clear_shader() {
-	command -v hyprctl >/dev/null 2>&1 || return 0
-	hyprctl keyword decoration:screen_shader "[[EMPTY]]" >/dev/null 2>&1 || true
-}
+shader_on() { hyprctl keyword decoration:screen_shader "$shader" >/dev/null 2>&1; }
+shader_off() { hyprctl keyword decoration:screen_shader "[[EMPTY]]" >/dev/null 2>&1 || true; }
 
-stop_gamma() {
-	_uid=$(id -u)
-	pkill -u "$_uid" -x wlsunset 2>/dev/null || true
-	if command -v hyprctl >/dev/null 2>&1; then
-		hyprctl hyprsunset identity >/dev/null 2>&1 || \
-			hyprctl hyprsunset temperature "$day" >/dev/null 2>&1 || true
-	fi
-	# Only stop hyprsunset if we started it as a one-shot helper, not a
-	# session daemon the user launched themselves. If identity worked, leave it.
-}
-
-start_gamma() {
-	clear_shader
-	stop_gamma
-	if command -v hyprsunset >/dev/null 2>&1; then
-		if ! pgrep -u "$(id -u)" -x hyprsunset >/dev/null 2>&1; then
-			setsid hyprsunset </dev/null >/dev/null 2>&1 &
-			# Give the socket a beat; hyprctl below is best-effort.
-			i=0
-			while [ "$i" -lt 8 ]; do
-				hyprctl hyprsunset temperature "$temp" >/dev/null 2>&1 && return 0
-				i=$((i + 1))
-				# ~0.05s * 8 without sleeping long
-				sleep 0.05
-			done
-		fi
-		hyprctl hyprsunset temperature "$temp" >/dev/null 2>&1 && return 0
-	fi
-	if command -v wlsunset >/dev/null 2>&1; then
-		# -t and -T equal => stay at night temp; no surface, no input grab.
-		setsid wlsunset -t "$temp" -T "$temp" </dev/null >/dev/null 2>&1 &
-		return 0
-	fi
-	return 1
-}
-
-save() {
-	mkdir -p "$(dirname "$state")"
-	printf '%s\n' "$1" > "$state"
-	# waybar custom/nightlight listens for SIGRTMIN+8 (signal 8).
-	# musl SIGRTMIN is 35, so 43; ignore failure if waybar is not running.
-	pkill -43 -x waybar 2>/dev/null || true
-}
-
-apply_on() {
-	start_gamma || return 1
-	notify "Night light on"
-}
-apply_off() {
-	stop_gamma
-	clear_shader
-	notify "Night light off"
-}
+apply_on() { shader_on || return 1; notify "Night light on"; }
+apply_off() { shader_off; notify "Night light off"; }
 
 case "${1:-toggle}" in
 	on) save on; apply_on ;;
 	off) save off; apply_off ;;
-	toggle)
-		if is_on; then save off; apply_off
-		else save on; apply_on
-		fi
-		;;
-	restore)
-		clear_shader
-		if is_on; then start_gamma || true; fi
-		;;
+	toggle) if is_on; then save off; apply_off; else save on; apply_on; fi ;;
+	restore) if is_on; then shader_on || true; else shader_off; fi ;;
 	status) if is_on; then echo on; else echo off; fi ;;
 	swaync-state) if is_on; then echo true; else echo false; fi ;;
 	swaync-toggle)
 		# Called by the notification center toggle with SWAYNC_TOGGLE_STATE.
-		if [ "${SWAYNC_TOGGLE_STATE:-}" = true ]; then save on; apply_on
-		else save off; apply_off
-		fi
-		;;
+		if [ "${SWAYNC_TOGGLE_STATE:-}" = true ]; then save on; apply_on; else save off; apply_off; fi ;;
 	waybar)
 		if is_on; then printf '{"text":"night","class":"on","tooltip":"Night light on (click to turn off)"}\n'
-		else printf '{"text":"night","class":"off","tooltip":"Night light off (click to turn on)"}\n'; fi
-		;;
+		else printf '{"text":"night","class":"off","tooltip":"Night light off (click to turn on)"}\n'; fi ;;
 	*) echo "usage: vesper-nightlight [toggle|on|off|status|restore]" >&2; exit 2 ;;
 esac
 exit 0
