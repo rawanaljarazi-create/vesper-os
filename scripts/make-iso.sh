@@ -1,5 +1,7 @@
 #!/bin/sh
-# make-iso.sh — build VesperOS 4.0.4, a bootable Alpine + Hyprland live ISO
+# make-iso.sh — build a bootable Alpine + Hyprland live ISO
+#   VESPER_VERSION=4.0.5 VESPER_CHANNEL=beta   (default)
+#   VESPER_VERSION=4.0.0 VESPER_CHANNEL=stable VESPER_BUILD=<same> for the stable ISO
 # Usage:
 #   ./scripts/make-iso.sh            # build + QEMU serial smoke test
 #   ./scripts/make-iso.sh build      # build only
@@ -15,7 +17,13 @@ ISOTREE="$STAGE/iso-tree"
 INITRAMFS_DIR="$STAGE/initramfs"
 RELEASES="$REPO/releases"
 OVERLAY="$REPO/overlay"
-ISO="$RELEASES/vesperos-4.0.4-x86_64.iso"
+VESPER_VERSION="${VESPER_VERSION:-4.0.5}"
+VESPER_CHANNEL="${VESPER_CHANNEL:-beta}"
+# Same value is stamped into both the beta 4.0.5 and stable 4.0.0 ISOs.
+if [ -z "${VESPER_BUILD:-}" ]; then
+	VESPER_BUILD=$(CDPATH= cd -- "$REPO" && git rev-parse --short=12 HEAD 2>/dev/null || true)
+fi
+ISO="$RELEASES/vesperos-${VESPER_VERSION}-x86_64.iso"
 ALPINE_VERSION="${ALPINE_VERSION:-3.24.4}"
 ALPINE_BRANCH="${ALPINE_BRANCH:-v3.24}"
 MINIROOTFS="alpine-minirootfs-${ALPINE_VERSION}-x86_64.tar.gz"
@@ -267,6 +275,44 @@ restore_shadow_perms() {
 	fi
 }
 
+
+# Write VERSION, VESPER_BUILD and the update channel into the rootfs.
+# Used so the beta 4.0.5 and stable 4.0.0 ISOs can share one build id.
+stamp_release() {
+	_ver=$VESPER_VERSION
+	_ch=$VESPER_CHANNEL
+	_b=${VESPER_BUILD:-}
+	log "stamping release $_ver (channel $_ch, build ${_b:-unset})"
+	for _f in "$ROOTFS/etc/os-release" "$ROOTFS/usr/share/vesper/os-release" "$ROOTFS/usr/lib/os-release"; do
+		[ -f "$_f" ] || continue
+		# Work in /tmp then sudo-install: files may be root-owned.
+		_tmp=$(mktemp)
+		awk -v ver="$_ver" -v build="$_b" '
+			BEGIN { have_b = 0 }
+			$0 ~ /^VERSION=/ { print "VERSION=\"" ver "\""; next }
+			$0 ~ /^VERSION_ID=/ { print "VERSION_ID=\"" ver "\""; next }
+			$0 ~ /^PRETTY_NAME=/ { print "PRETTY_NAME=\"VesperOS " ver " (Alpine-based)\""; next }
+			$0 ~ /^VESPER_BUILD=/ { print "VESPER_BUILD=\"" build "\""; have_b=1; next }
+			{ print }
+			END { if (!have_b && build != "") print "VESPER_BUILD=\"" build "\"" }
+		' "$_f" > "$_tmp"
+		$SUDO cp "$_tmp" "$_f"
+		rm -f "$_tmp"
+		$SUDO chmod 644 "$_f"
+	done
+	$SUDO mkdir -p "$ROOTFS/etc/vesper"
+	printf '%s\n' "$_ch" | $SUDO tee "$ROOTFS/etc/vesper/update-channel" >/dev/null
+	$SUDO chmod 644 "$ROOTFS/etc/vesper/update-channel"
+	# Keep motd/issue in sync when packing the stable 4.0.0 twin.
+	for _f in "$ROOTFS/etc/issue" "$ROOTFS/etc/motd" "$ROOTFS/usr/share/vesper/issue" "$ROOTFS/usr/share/vesper/motd"; do
+		[ -f "$_f" ] || continue
+		_tmp=$(mktemp)
+		sed "s/4\.0\.5/$_ver/g" "$_f" > "$_tmp"
+		$SUDO cp "$_tmp" "$_f"
+		rm -f "$_tmp"
+	done
+}
+
 apply_overlay_and_config() {
 	log "applying VesperOS overlay and live configuration"
 	# Prefer rsync; fall back to tar
@@ -391,6 +437,8 @@ apply_overlay_and_config() {
 		fi
 	'
 	restore_setuid_bits
+
+	stamp_release
 }
 
 build_initramfs() {
@@ -512,8 +560,8 @@ pack_iso() {
 	$SUDO chmod 644 "$ISOTREE/boot/vmlinuz-lts" "$ISOTREE/boot/initramfs-vesper"
 	$SUDO chown "$USER:$USER" "$ISOTREE/boot/vmlinuz-lts" "$ISOTREE/boot/initramfs-vesper" 2>/dev/null || true
 
-	echo "VesperOS 4.0.4 (Alpine $ALPINE_VERSION)" > "$ISOTREE/vesperos.version"
-	cp "$OVERLAY/etc/os-release" "$ISOTREE/vesperos-release"
+	echo "VesperOS $VESPER_VERSION (Alpine $ALPINE_VERSION)" > "$ISOTREE/vesperos.version"
+	cp "$ROOTFS/etc/os-release" "$ISOTREE/vesperos-release" 2>/dev/null || cp "$OVERLAY/etc/os-release" "$ISOTREE/vesperos-release"
 
 	# Exclude runtime mountpoints and junk from the squashfs
 	# Also drop the kernel image from the squashfs? keep it; doesn't hurt.

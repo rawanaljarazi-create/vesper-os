@@ -4,7 +4,7 @@
 # without repartitioning, formatting, or touching user data.
 set -eu
 
-SCRIPT_VERSION="4.0.4"
+SCRIPT_VERSION="4.0.5"
 STABLE_REPO="rawanaljarazi-create/vesper-os"
 BETA_REPO="rawanaljarazi-create/vesper-os-beta"
 CHANNEL_FILE="${VESPER_UPDATE_CHANNEL_FILE:-/etc/vesper/update-channel}"
@@ -54,7 +54,10 @@ Run an actual update as root:  doas vesper-update
 To fix lock-screen password checks and the Flatpak/Flathub repo without a
 full update:  doas vesper-update --repair
 
-The update channel is stored in /etc/vesper/update-channel (default: stable).
+The update channel is stored in /etc/vesper/update-channel (default: stable,
+or beta for 4.0.1–4.0.5 and pre-release installs that have no channel file).
+A matching VESPER_BUILD (e.g. stable 4.0.0 and beta 4.0.5 of the same image)
+is treated as up to date, not as an upgrade or a downgrade.
   stable  https://github.com/rawanaljarazi-create/vesper-os/releases/latest
   beta    https://github.com/rawanaljarazi-create/vesper-os-beta/releases/latest
 
@@ -81,6 +84,21 @@ read_channel() {
 			beta) CHANNEL=beta ;;
 			stable|"") CHANNEL=stable ;;
 			*) CHANNEL=stable ;;
+		esac
+		return
+	fi
+	# No channel file: 4.0 beta ISOs used to default to stable, so a 4.0.x
+	# install queried stable (3.0.6, later 4.0.0) and refused as a downgrade.
+	# Pre-releases and 4.0.1–4.0.5 were published on the beta repo only.
+	_iv=$(norm_ver "${INSTALLED:-}")
+	case "$_iv" in
+		*-beta*|*-preview*|*-rc*|*-pre*|*-alpha*) CHANNEL=beta ;;
+	esac
+	_core=$(ver_core "${_iv:-}")
+	_suf=$(ver_suffix "${_iv:-}")
+	if [ -z "$_suf" ]; then
+		case "$_core" in
+			4.0.1|4.0.2|4.0.3|4.0.4|4.0.5) CHANNEL=beta ;;
 		esac
 	fi
 }
@@ -207,7 +225,7 @@ ver_pre_num() {
 }
 
 # Return 0 if $1 is older than $2 (leading v ignored).
-# 4.0.0-preview1 < 4.0.0-beta2 < ... < 4.0.0-beta8 < 4.0.0 < 4.0.1 < 4.0.2 < 4.0.3 < 4.0.4
+# 4.0.0-preview1 < 4.0.0-beta2 < ... < 4.0.0-beta8 < 4.0.0 < 4.0.1 < 4.0.2 < 4.0.3 < 4.0.4 < 4.0.5
 ver_lt() {
 	_a=$(norm_ver "$1")
 	_b=$(norm_ver "$2")
@@ -273,12 +291,14 @@ is_vesper_release_file() {
 installed_version() {
 	INSTALLED=""
 	INSTALLED_PRETTY=""
+	INSTALLED_BUILD=""
 	for _rel in /etc/os-release /usr/share/vesper/os-release /etc/vesper-release; do
 		[ -f "$_rel" ] || continue
 		if [ "$_rel" = "/etc/vesper-release" ] || is_vesper_release_file "$_rel"; then
 			INSTALLED=$(os_field "$_rel" VERSION_ID)
 			[ -n "$INSTALLED" ] || INSTALLED=$(os_field "$_rel" VERSION)
 			INSTALLED_PRETTY=$(os_field "$_rel" PRETTY_NAME)
+			INSTALLED_BUILD=$(os_field "$_rel" VESPER_BUILD)
 			[ -n "$INSTALLED" ] && break
 		fi
 	done
@@ -585,6 +605,73 @@ parse_release() {
 	fi
 
 	REL_VERSION=$(norm_ver "$REL_TAG")
+	REL_BUILD=""
+	# Release notes (and a .build asset body, if we fetched one) may carry
+	# VESPER_BUILD=<id> so beta 4.0.5 and stable 4.0.0 can share a build.
+	_body=$(json_unquote_field "$_js" body)
+	REL_BUILD=$(printf '%s\n' "$_body" | awk '
+		{
+			s = $0
+			while ((i = index(s, "VESPER_BUILD=")) > 0) {
+				s = substr(s, i + 13)
+				val = ""
+				for (j = 1; j <= length(s); j++) {
+					c = substr(s, j, 1)
+					if ((c >= "0" && c <= "9") || (c >= "a" && c <= "f") || (c >= "A" && c <= "F")) {
+						val = val c
+						continue
+					}
+					break
+				}
+				if (length(val) >= 7) { print val; exit }
+			}
+		}
+	')
+}
+
+# True when the installed image and the candidate release are the same build
+# (stable 4.0.0 == beta 4.0.5), so this is neither an upgrade nor a downgrade.
+build_matches() {
+	[ -n "${INSTALLED_BUILD:-}" ] && [ -n "${REL_BUILD:-}" ] && [ "$INSTALLED_BUILD" = "$REL_BUILD" ]
+}
+
+# Pick the highest-version non-empty release on $1 (default: $REPO), write
+# $WORKDIR/release.json, and fill REL_* . Falls back to /releases/latest.
+select_highest_release() {
+	_repo=${1:-$REPO}
+	[ -n "$WORKDIR" ] || WORKDIR=$(mktemp -d /var/tmp/vesper-upd.XXXXXX 2>/dev/null || mktemp -d /tmp/vesper-upd.XXXXXX)
+	mkdir -p "$WORKDIR"
+	_safe=$(printf '%s' "$_repo" | tr / _)
+	_list="$WORKDIR/releases-$_safe.json"
+	_best=""
+	_best_tag=""
+	if fetch_releases_list "$_repo" "$_list" && [ -s "$_list" ]; then
+		while IFS= read -r _t; do
+			[ -n "$_t" ] || continue
+			_v=$(norm_ver "$_t")
+			[ -n "$_v" ] || continue
+			if [ -z "$_best" ] || ver_lt "$_best" "$_v"; then
+				_best=$_v
+				_best_tag=$_t
+			fi
+		done <<EOF
+$(json_all_tags "$_list")
+EOF
+	fi
+	if [ -n "$_best_tag" ]; then
+		if http_get "https://api.github.com/repos/${_repo}/releases/tags/${_best_tag}" "$WORKDIR/release.json" quiet; then
+			parse_release "$WORKDIR/release.json"
+			REL_REPO=$_repo
+			return 0
+		fi
+	fi
+	# Fallback: GitHub's "latest" flag (may not be the highest version).
+	if http_get "https://api.github.com/repos/${_repo}/releases/latest" "$WORKDIR/release.json" quiet; then
+		parse_release "$WORKDIR/release.json"
+		REL_REPO=$_repo
+		return 0
+	fi
+	return 1
 }
 
 cleanup() {
@@ -915,16 +1002,12 @@ fi
 if [ "$CHECK" -eq 1 ]; then
 	need_cmd awk
 	_tmp=$(mktemp /var/tmp/vesper-check.XXXXXX 2>/dev/null || mktemp /tmp/vesper-check.XXXXXX)
-	if ! http_get "$API_URL" "$_tmp" quiet; then
+	WORKDIR=$(dirname "$_tmp")
+	if ! select_highest_release "$REPO"; then
 		rm -f "$_tmp"
-		die "failed to query $API_URL"
+		die "failed to query releases on $REPO"
 	fi
-	# parse_release may write $_tmp.assets next to it
-	if ! parse_release "$_tmp"; then
-		rm -f "$_tmp" "$_tmp.assets"
-		die "failed to parse GitHub release metadata"
-	fi
-	rm -f "$_tmp" "$_tmp.assets"
+	rm -f "$_tmp"
 	_inst=${INSTALLED:-unknown}
 	_pretty=${INSTALLED_PRETTY:-VesperOS}
 	printf 'Installed : %s%s\n' "$_inst" "${INSTALLED_PRETTY:+  ($INSTALLED_PRETTY)}"
@@ -946,7 +1029,13 @@ if [ "$CHECK" -eq 1 ]; then
 		printf 'Status    : cannot read an installed VesperOS version on this system\n'
 		exit 0
 	fi
-	if [ "$(norm_ver "$INSTALLED")" = "$REL_VERSION" ]; then
+	if [ -n "${INSTALLED_BUILD:-}" ]; then
+		printf 'Build     : %s\n' "$INSTALLED_BUILD"
+	fi
+	if [ -n "${REL_BUILD:-}" ]; then
+		printf 'Rel build : %s\n' "$REL_BUILD"
+	fi
+	if build_matches || [ "$(norm_ver "$INSTALLED")" = "$REL_VERSION" ]; then
 		printf 'Status    : up to date\n'
 		exit 0
 	fi
@@ -1083,22 +1172,25 @@ if [ "$ROLLBACK" -eq 1 ]; then
 		esac
 	fi
 else
-	log "querying GitHub: $API_URL"
-	if ! http_get "$API_URL" "$WORKDIR/release.json" quiet; then
-		die "failed to query $API_URL"
+	log "querying highest $CHANNEL release on $REPO"
+	if ! select_highest_release "$REPO"; then
+		die "failed to query releases on $REPO"
 	fi
-	parse_release "$WORKDIR/release.json"
-	log "latest release: $REL_VERSION (tag $REL_TAG)"
+	log "latest release: $REL_VERSION (tag $REL_TAG${REL_BUILD:+, build $REL_BUILD})"
 
-	if [ "$(norm_ver "$INSTALLED")" = "$REL_VERSION" ] && [ "$FORCE" -ne 1 ]; then
-		log "already up to date ($REL_VERSION). Use --force to reinstall this version."
+	if { build_matches || [ "$(norm_ver "$INSTALLED")" = "$REL_VERSION" ]; } && [ "$FORCE" -ne 1 ]; then
+		if build_matches && [ "$(norm_ver "$INSTALLED")" != "$REL_VERSION" ]; then
+			log "already up to date (build $INSTALLED_BUILD; installed $INSTALLED is the same build as $CHANNEL $REL_VERSION). Use --force to reinstall."
+		else
+			log "already up to date ($REL_VERSION). Use --force to reinstall this version."
+		fi
 		cleanup
 		trap - EXIT INT TERM
 		exit 0
 	fi
 
 	if ver_lt "$REL_VERSION" "$INSTALLED" && [ "$FORCE" -ne 1 ]; then
-		die "installed $INSTALLED is newer than $CHANNEL $REL_VERSION; staying on the installed version until this channel catches up (use --force to install anyway)"
+		die "installed $INSTALLED is newer than $CHANNEL $REL_VERSION; staying on the installed version until this channel catches up (use --force to install anyway, or: doas vesper-update --channel beta)"
 	fi
 
 	if [ "$YES" -ne 1 ]; then

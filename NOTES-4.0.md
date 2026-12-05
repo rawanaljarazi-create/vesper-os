@@ -1,5 +1,41 @@
 # VesperOS 4.0 handoff
 
+## 4.0.5 (5 Dec 2026, Asia/Amman)
+
+Published on the beta repo as a normal (non-prerelease) release, `v4.0.5`.
+The same build is published on stable as `v4.0.0` (`VESPER_BUILD=7dccdf3a1fb9`).
+`ver_lt` already orders 4.0.4 < 4.0.5, and 4.0.0 < 4.0.5 as versions.
+
+Root cause: `doas vesper-update` on a 4.0.x install said the installed
+version was newer than the channel (Hashem: "downgrades are not supported")
+because beta ISOs did not ship `/etc/vesper/update-channel`, so the updater
+defaulted to stable and queried `rawanaljarazi-create/vesper-os` `/releases/latest`
+(3.0.6). 4.0.x > 3.0.6, so it refused. The same thing would happen after
+stable 4.0.0 exists if the updater only compared version numbers (4.0.4 > 4.0.0).
+
+Fixes:
+- Beta images write `beta` to `/etc/vesper/update-channel`. If that file is
+  missing, 4.0.1–4.0.5 and pre-release installs are treated as beta.
+- The updater lists releases and installs the highest version, with
+  `/releases/latest` only as a fallback.
+- `/etc/os-release` carries `VESPER_BUILD`. A matching build (stable 4.0.0
+  and beta 4.0.5) is up to date, not an upgrade or a downgrade.
+- Existing 4.0.2+ updaters can reach 4.0.5 on their own once the channel is
+  beta (`doas vesper-update --channel beta`), because they already follow
+  `/releases/latest` on the beta repo. They cannot get there while pointed
+  at stable (even after 4.0.0 is published, 4.0.4 > 4.0.0). One-liner below.
+
+ISO SHA256: `e4b6ab6a44e5c8d82a186c48db0aae63bb563b67dc50dbcfb1971f8ad0382c51`  `vesperos-4.0.5-x86_64.iso`.
+Stable 4.0.0 ISO SHA256: `4735a13b7c9d15ea6ab661df6b01e6b544070e97773a31b0266680b4752464e4`  `vesperos-4.0.0-x86_64.iso`.
+
+One-liner if the installed updater still queries stable:
+
+```
+doas vesper-update --channel beta && doas vesper-update
+```
+
+
+
 ## 4.0.4 (5 Dec 2026, Asia/Amman)
 
 Published on the beta repo as a normal (non-prerelease) release, `v4.0.4`.
