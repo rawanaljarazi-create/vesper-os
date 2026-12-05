@@ -1,0 +1,22 @@
+#!/bin/sh
+# vesper-wallpaper [FILE] — set (and remember) the desktop wallpaper.
+# Without FILE, (re)apply the saved one, or the VesperOS default.
+set -u
+conf="${XDG_CONFIG_HOME:-$HOME/.config}/vesper/wallpaper"
+if [ $# -ge 1 ]; then
+	[ -f "$1" ] || { echo "vesper-wallpaper: no such file: $1" >&2; exit 1; }
+	mkdir -p "$(dirname "$conf")"
+	readlink -f "$1" > "$conf"
+fi
+wp=/usr/share/vesper/wallpaper.png
+if [ -f "$conf" ]; then
+	_c=$(head -n1 "$conf")
+	[ -f "$_c" ] && wp=$_c
+fi
+old=$(pgrep -u "$(id -u)" -x swaybg 2>/dev/null || true)
+swaybg -i "$wp" -m fill >/dev/null 2>&1 &
+if [ -n "$old" ]; then
+	sleep 0.4
+	kill $old 2>/dev/null || true
+fi
+exit 0

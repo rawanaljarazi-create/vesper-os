@@ -26,13 +26,17 @@ vesper-ctl container — containers on VesperOS
   vesper-ctl container snapshot <name> [snap]
   vesper-ctl container snapshots <name>
   vesper-ctl container restore <name> <snap>
+  vesper-ctl container snapshot-delete <name> <snap>
+  vesper-ctl container net <name> [shared|private]
   vesper-ctl container clone <name> <new-name>
   vesper-ctl container shortcut <name> <app> [title]
   vesper-ctl container shortcuts <name>
 
 Machines live in /var/lib/machines. The host network is shared by default.
---net private gives the guest its own network namespace (loopback only in
-this preview; NAT is planned for 4.0 final). start boots the guest's own
+--net private gives the guest its own network namespace; a booted machine
+(start) gets outbound internet through NAT on the vesper0 bridge
+(10.77.0.0/24) but cannot reach host services. `net <name> private|shared`
+changes the default later. start boots the guest's own
 init (OpenRC or systemd). --hotswap (create, or `hotswap on`) makes start
 stop the host Hyprland session, switch to a free VT, and boot a TTY login
 in the container; when it exits, the host session is restored. Escape:
@@ -1230,10 +1234,28 @@ create_nixos() {
 	if [ -n "${VESPER_NIXOS_IMAGE:-}" ] && [ -f "$VESPER_NIXOS_IMAGE" ]; then
 		cp -- "$VESPER_NIXOS_IMAGE" "$_tar" || { rm -rf "$_work"; die "failed to copy NixOS image"; }
 	else
-		# Hydra "latest finished" container tarball for x86_64.
-		_url="https://hydra.nixos.org/job/nixos/trunk-combined/nixos.containerTarball.x86_64-linux/latest/download-by-type/file/system-tarball"
-		log "downloading NixOS container tarball (Hydra)"
-		_fetch "$_url" "$_tar" || { rm -rf "$_work"; die "NixOS container tarball download failed (Hydra latest-finished)"; }
+		# 4.0: a pinned, known-good NixOS 26.05 build (SHA256 checked) first;
+		# Hydra prunes old builds, so fall back to the newest 26.05 build,
+		# then to unstable.
+		_pin_url="https://hydra.nixos.org/build/356060877/download/1/nixos-image-lxc-26.05.15642.64ac961a07ff-x86_64-linux.tar.xz"
+		_pin_sha="a697fa407831c658faca552424c8fd755e925d529d601a6bfdc3d097aa1dd8b1"
+		_ok=0
+		log "downloading NixOS 26.05 container image (pinned build)"
+		if _fetch "$_pin_url" "$_tar"; then
+			if [ "$(sha256sum "$_tar" | cut -c1-64)" = "$_pin_sha" ]; then
+				_ok=1
+			else
+				log "pinned NixOS image failed its SHA256 check; trying the newest build"
+			fi
+		fi
+		if [ "$_ok" -ne 1 ]; then
+			for _job in release-26.05 unstable; do
+				_url="https://hydra.nixos.org/job/nixos/$_job/nixos.containerTarball.x86_64-linux/latest/download-by-type/file/system-tarball"
+				log "downloading NixOS container image (Hydra $_job, latest finished)"
+				if _fetch "$_url" "$_tar" && [ -s "$_tar" ]; then _ok=1; break; fi
+			done
+		fi
+		[ "$_ok" -eq 1 ] || { rm -rf "$_work"; die "NixOS container image download failed (pinned build and Hydra latest)"; }
 	fi
 	log "unpacking NixOS container tarball"
 	tar -C "$root" -xf "$_tar" || { rm -rf "$_work"; die "NixOS tarball extract failed"; }
@@ -1241,6 +1263,16 @@ create_nixos() {
 	if [ ! -e "$root/sbin/init" ] && [ -e "$root/init" ]; then
 		mkdir -p "$root/sbin"
 		ln -sf /init "$root/sbin/init"
+	fi
+	if [ ! -e "$root/sbin/init" ] && [ ! -L "$root/sbin/init" ]; then
+		rm -rf "$_work"
+		die "NixOS image has no /sbin/init or /init; it cannot boot as a machine"
+	fi
+	# The guest must own a writable /nix/store (nix-env / nixos-rebuild).
+	if [ -d "$root/nix/store" ]; then
+		chmod u+w "$root/nix/store" 2>/dev/null || true
+	else
+		log "warning: NixOS image has no /nix/store"
 	fi
 	if [ ! -e "$root/etc/os-release" ]; then
 		mkdir -p "$root/etc"
@@ -1660,7 +1692,7 @@ cmd_start() {
 	_netflag=""
 	if [ "$_net" = private ]; then
 		_netflag=--private-network
-		log "using private network namespace (loopback only)"
+		log "using private network namespace (NAT via vesper0 when available)"
 	fi
 	if is_booted "$name"; then
 		log "machine $name is already running"
@@ -1718,6 +1750,13 @@ cmd_start() {
 		die "machine $name init exited during start (see $_log)"
 	fi
 	write_state "$name" "$_pid" "$_init" "$root" boot
+	# 4.0: private machines get outbound internet through NAT (vesper0).
+	# If that fails the machine still runs, isolated (loopback only).
+	if [ "$_net" = private ] && [ -x /usr/local/sbin/vesper-nat ]; then
+		if ! /usr/local/sbin/vesper-nat attach "$name" "$_pid"; then
+			log "private network: NAT unavailable, $name stays offline (loopback only)"
+		fi
+	fi
 	if tail -n 20 "$_log" 2>/dev/null | grep -q 'no init in image; running in minimal mode'; then
 		log "no init in image; running in minimal mode"
 	fi
@@ -1753,7 +1792,42 @@ cmd_stop() {
 		kill -KILL "$_un" ${_init:+"$_init"} 2>/dev/null || true
 	fi
 	clear_state "$name"
+	[ -x /usr/local/sbin/vesper-nat ] && /usr/local/sbin/vesper-nat detach "$name" >/dev/null 2>&1 || true
 	log "stopped $name"
+}
+
+# net <name> [shared|private] — show or change the default network of a machine.
+cmd_net() {
+	name=${1:-}
+	_act=${2:-}
+	[ -n "$name" ] || die "usage: net <name> [shared|private]"
+	valid_name "$name" || die "invalid machine name: $name"
+	[ -d "$(root_of "$name")" ] || die "no such machine: $name"
+	if [ -z "$_act" ]; then
+		printf '%s: network %s\n' "$name" "$(read_meta_network "$name")"
+		return 0
+	fi
+	_new=$(normalize_net "$_act")
+	_dist=$(read_meta_distro "$name")
+	[ -n "$_dist" ] || _dist="-"
+	write_meta "$name" "$_dist" "$_new" "$(read_meta_hotswap "$name")"
+	log "network $name: $_new (applies at the next start)"
+}
+
+# snapshot-delete <name> <snap>
+cmd_snapshot_delete() {
+	name=${1:-}
+	snap=${2:-}
+	[ -n "$name" ] && [ -n "$snap" ] || die "usage: snapshot-delete <name> <snap>"
+	valid_name "$name" || die "invalid machine name: $name"
+	valid_name "$snap" || die "invalid snapshot name: $snap"
+	_d="$SNAPROOT/$name/$snap"
+	[ -d "$_d" ] || die "no such snapshot: $name/$snap"
+	[ -f "$_d/.vesper-snapshot" ] || die "$_d is not a VesperOS snapshot; refusing to delete"
+	log "deleting snapshot $name/$snap"
+	rm -rf -- "$_d" || die "could not delete $_d"
+	rmdir "$SNAPROOT/$name" 2>/dev/null || true
+	log "deleted snapshot $name/$snap"
 }
 
 cmd_shell() {
@@ -2153,6 +2227,8 @@ case "$CMD" in
 	snapshot) shift; cmd_snapshot "$@" ;;
 	snapshots) shift; cmd_snapshots "$@" ;;
 	restore) shift; cmd_restore "$@" ;;
+	snapshot-delete|snapshot-rm|delete-snapshot) shift; cmd_snapshot_delete "$@" ;;
+	net|network) shift; cmd_net "$@" ;;
 	clone) shift; cmd_clone "$@" ;;
 	shortcut) shift; cmd_shortcut "$@" ;;
 	shortcuts) shift; cmd_shortcuts "$@" ;;

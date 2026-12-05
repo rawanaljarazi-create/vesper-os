@@ -242,7 +242,7 @@ shipped in 4.0.0-beta5. Do not redo it Saturday.
   deleting a snapshot, GUI restore, private-net toggle in the GUI.
 - When 4.0.0 is ready: changelog + official version strings, ISO, tag
   `v4.0.0`, release on vesper-os-beta, then on stable vesper-os. No
-  force-push. Do not mention any laptop model or Linux Mint.
+  force-push. Keep laptop model names and the previous host distro out of public text.
 
 ## Beta switch (for testers on 3.0.6)
 
@@ -262,3 +262,62 @@ Preview ISO SHA256:
     3ccaee64aa7be7d2523eef2c69ea2c8540b6b7f086b19144fd3f7b279aeb1d09  vesperos-4.0.0-preview1-x86_64.iso
 
 The OpenRouter key was deleted, so do not use FREE_LLM_API_KEY.
+
+## 4.0.0 final (shipped 2026-12-05, beta repo only)
+
+Release: https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0
+(normal release, not a prerelease; assets: ISO + .sha256). NOT published to the
+stable vesper-os repo (per the run's instructions); do that separately when
+Hashem says so.
+
+    12d6603b94e1d39e23d4cdfe589180bdab2cfe661b1c369b5b3732e9ab01fef8  vesperos-4.0.0-x86_64.iso
+
+ver_lt checked: 4.0.0 > 4.0.0-beta8..beta2 > 4.0.0-preview1 > 3.0.6.
+
+Shipped (see the README changelog for the user-facing text):
+- Look: /usr/share/vesper/hypr/hyprland.conf is the full system config; the skel
+  ~/.config/hypr/hyprland.conf is a thin `source =` wrapper. The skel waybar/fuzzel
+  copies are gone (the /etc/xdg ones apply). vesper-look-migrate (called from
+  /etc/local.d/vesper-4.start AND the new migrate_to_current) replaces only configs
+  whose normalized hash matches an old default; marker /var/lib/vesper/look-4.0.done,
+  `--reset` forces it. Wallpapers: scripts/gen-wallpapers-4.py.
+- Lock screen = swaylock (/etc/swaylock/config, lock.png), idle = swayidle
+  (vesper-idle). hyprlock/hypridle/hyprsunset/hyprpaper are NOT packaged in
+  Alpine 3.24, so they were not used. Night light = Hyprland screen_shader
+  (nightlight.frag), off = `[[EMPTY]]`.
+- swaync (mako stays as fallback), wob OSD (vesper-osd), vesper-bluetooth,
+  power-profiles-daemon (OpenRC service vesper-power-profiles), elogind lid/suspend,
+  hibernate only with active swap + resume= (vesper-grub-theme adds resume=UUID from
+  fstab swap). musl SIGRTMIN=35, so waybar signals are `pkill -43/-44` (busybox pkill
+  rejects RTMIN+N).
+- swaync crashed intermittently in QEMU when the control center opened (D-Bus
+  NoReply); vesper-desktop-start sets GSK_RENDERER=cairo without hardware GL and runs
+  swaync in a restart loop (log: $XDG_RUNTIME_DIR/swaync.log). Cause unknown; watch
+  it on hardware.
+- Update notifications: vesper-update-notify (180 s after login, then every 6 h,
+  once per version; opt-out ~/.config/vesper/no-update-notify; not on live).
+- Installer: vesper-gui install (front end; confirmation still typed in foot),
+  vesper-install --alongside / --root-part / --efi-part / --swap. Dual boot is UEFI
+  only and never formats the ESP. GRUB gets a Windows Boot Manager entry.
+- Containers: vesper-nat (nftables table inet vesper_nat, bridge vesper0
+  10.77.0.1/24, veth moved by pid) on start for --net private; `net` and
+  `snapshot-delete` subcommands; GUI Private net / Snapshots / Delete snapshot.
+  NixOS pinned to a checksummed hydra build with fallbacks.
+- Trailer: trailer/index.html (self-contained, Web Audio score) and
+  trailer/vesperos-4.0-trailer.mp4 (52 s, chrome CDP frames + OfflineAudioContext
+  WAV). Real Hyprland shots: trailer/shots/*.png from scripts/qemu-shots-4.py
+  (QEMU+KVM, virtio-vga). 10-lock.png is unusable (swaylock paints slowly in the VM),
+  so it is not in the trailer.
+
+Deferred, and why:
+- Disk encryption in the installer: not lean or safe to add and test in one run
+  (LUKS + initramfs + GRUB cryptodisk). Next candidate.
+- Desktop environments inside containers and desktop-mode hotswap (GPU/seat
+  passthrough): too risky without hardware testing.
+- hyprlock/hypridle/hyprsunset: not in Alpine 3.24 (swaylock/swayidle/shader instead).
+- Stable 3.x patch: skipped (nothing trivially needed).
+- Stable repo publish of 4.0.0: not done per instructions.
+
+Not verified on real hardware: Bluetooth pairing/audio, suspend/hibernate/lid,
+brightness keys, PPD effect, dual-boot install, NAT on a real host (tested in nested
+netns), lock screen on a GPU, swaync stability, the pinned NixOS download.

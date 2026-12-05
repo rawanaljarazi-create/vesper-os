@@ -1,4 +1,4 @@
-VesperOS 4.0.0-beta8 (Alpine-based)
+VesperOS 4.0.0 (Alpine-based)
 ===========================
 
 Alpine Linux 3.24 + Hyprland (Wayland), for everyday desktop use.
@@ -23,4 +23,8 @@ Keyboard:
   Super+E       files (PCManFM)
   Super+W       Firefox
   Super+L       lock
+  Super+N       notification center
+  Super+Shift+N night light on/off
+  Super+B       Bluetooth menu
+  Super+Escape  power menu (lock, suspend, power mode, ...)
   Super+Q       close window

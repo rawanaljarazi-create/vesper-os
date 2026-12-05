@@ -19,24 +19,20 @@ button/power:PWRF:* | button/power:PBTN:*)
 	# If we have a lid (notebook), suspend to RAM, otherwise power off.
 	for f in /proc/acpi/button/lid/LID*; do break; done
 	if [ -e "$f" ]; then
-		suspend
+		# Through elogind so the session locks before sleeping.
+		loginctl suspend 2>/dev/null || suspend
 	else
 		/sbin/poweroff
 	fi
 ;;
 button/sleep:SLPB:*)
+	# VesperOS 4.0: elogind handles the sleep key (HandleSuspendKey).
 	log 'Sleep button pressed'
-	suspend
 ;;
 button/lid:*:close:*)
+	# VesperOS 4.0: elogind handles the lid (logind.conf.d/20-vesper.conf),
+	# so it is not suspended twice and the screen locks first.
 	log 'Lid closed'
-	# Suspend to RAM if AC adapter is not connected.
-	power-supply-ac || suspend
-;;
-ac_adapter:*:*:*0)
-	log 'AC adapter unplugged'
-	# Suspend to RAM if notebook's lid is closed.
-	lid-closed && suspend
 ;;
 esac
 

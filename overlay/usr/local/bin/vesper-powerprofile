@@ -1,0 +1,27 @@
+#!/bin/sh
+# vesper-powerprofile [waybar|cycle] — Waybar helper for power-profiles-daemon.
+# Reads the profile over D-Bus (no Python), so polling stays cheap on battery.
+get() {
+	dbus-send --system --print-reply=literal --dest=org.freedesktop.UPower.PowerProfiles \
+		/org/freedesktop/UPower/PowerProfiles org.freedesktop.DBus.Properties.Get \
+		string:org.freedesktop.UPower.PowerProfiles string:ActiveProfile 2>/dev/null \
+		| awk '{ print $NF; exit }'
+}
+cur=$(get)
+[ -n "$cur" ] || exit 0
+case "${1:-waybar}" in
+	cycle)
+		command -v powerprofilesctl >/dev/null 2>&1 || exit 0
+		case "$cur" in
+			power-saver) n=balanced ;;
+			balanced) if powerprofilesctl list 2>/dev/null | grep -q performance; then n=performance; else n=power-saver; fi ;;
+			*) n=power-saver ;;
+		esac
+		powerprofilesctl set "$n" && command -v notify-send >/dev/null 2>&1 \
+			&& notify-send -a VesperOS -t 1500 "Power mode" "$n"
+		pkill -44 -x waybar 2>/dev/null || true ;;
+	*)
+		case "$cur" in power-saver) t=saver ;; performance) t=perf ;; *) t=bal ;; esac
+		printf '{"text":"%s","class":"%s","tooltip":"Power mode: %s (click to change)"}\n' "$t" "$cur" "$cur" ;;
+esac
+exit 0

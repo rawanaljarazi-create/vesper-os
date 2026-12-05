@@ -1,3 +1,4 @@
+/* VesperOS 4.0 — floating evening bar */
 * {
   font-family: "DejaVu Sans", "JetBrains Mono", "Symbols Nerd Font", "Font Awesome 7 Free", sans-serif;
   font-size: 13px;
@@ -5,70 +6,76 @@
 }
 
 window#waybar {
-  background: #141a20;
+  background: rgba(20, 26, 32, 0.86);
   color: #d7dee6;
-  border-bottom: 2px solid #7dd3fc;
+  border: 1px solid #2a333c;
+  border-radius: 14px;
 }
+
+tooltip {
+  background: #141a20;
+  border: 1px solid #2a333c;
+  border-radius: 10px;
+}
+tooltip label { color: #d7dee6; }
 
 #custom-launcher {
   background: #1a3344;
   color: #d5e8f3;
-  padding: 0 16px;
-  margin: 4px 6px 4px 8px;
-  border-radius: 6px;
+  padding: 0 14px;
+  margin: 5px 4px 5px 6px;
+  border-radius: 9px;
   font-weight: 600;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.06em;
 }
+#custom-launcher:hover { background: #23485c; color: #7dd3fc; }
 
-#custom-launcher:hover {
-  background: #23485c;
-}
-
-#workspaces { margin-left: 4px; }
-
+#workspaces { margin-left: 2px; }
 #workspaces button {
   color: #8a96a3;
   background: transparent;
-  padding: 0 12px;
-  margin: 4px 2px;
-  border-radius: 6px;
-  min-width: 28px;
+  padding: 0 10px;
+  margin: 5px 1px;
+  border-radius: 9px;
+  min-width: 24px;
   border: none;
+  transition: all 200ms ease;
 }
-
-#workspaces button:hover { background: #1c252c; color: #d7dee6; }
+#workspaces button:hover { background: #1c252c; color: #d7dee6; box-shadow: none; }
 #workspaces button.active { background: #1a3344; color: #7dd3fc; }
 #workspaces button.urgent { background: #3a2323; color: #e0b0b0; }
 
-#clock, #network, #pulseaudio, #cpu, #memory, #battery, #tray, #window, #custom-power {
+#clock, #network, #pulseaudio, #bluetooth, #battery, #tray, #window,
+#custom-powerprofile, #custom-nightlight, #custom-notifications, #custom-settings, #custom-power {
   padding: 0 10px;
-  margin: 4px 2px;
+  margin: 5px 1px;
+  border-radius: 9px;
 }
 
 #window { color: #a8b3bd; }
-#clock { color: #c9d4df; font-weight: 500; }
+#clock { color: #d7dee6; font-weight: 600; letter-spacing: 0.02em; }
+#pulseaudio, #bluetooth, #network, #battery, #custom-powerprofile { color: #a8b3bd; }
+#pulseaudio:hover, #bluetooth:hover, #network:hover, #custom-powerprofile:hover,
+#custom-nightlight:hover, #custom-notifications:hover, #custom-settings:hover { background: #1c252c; }
 
-#network.disconnected, #pulseaudio.muted, #battery.critical {
-  color: #d4a0a0;
-}
-
-#battery.warning { color: #d4c89a; }
+#network.disconnected, #pulseaudio.muted, #battery.critical { color: #e0a3a3; }
+#battery.warning { color: #e8d9a8; }
 #battery.charging, #battery.plugged { color: #9cc9b1; }
+#bluetooth.connected { color: #7dd3fc; }
+#bluetooth.disabled, #bluetooth.off { color: #5d6873; }
+#custom-powerprofile.power-saver { color: #9cc9b1; }
+#custom-powerprofile.performance { color: #e8d9a8; }
+#custom-nightlight.off { color: #5d6873; }
+#custom-nightlight.on { color: #f0c38e; }
+#custom-notifications { color: #8a96a3; font-size: 12px; }
+#custom-notifications.notification, #custom-notifications.dnd-notification { color: #7dd3fc; }
 
+#custom-settings { color: #7dd3fc; }
 #custom-power {
   background: #1a3344;
   color: #d5e8f3;
   padding: 0 12px;
-  margin: 4px 8px 4px 2px;
-  border-radius: 6px;
+  margin: 5px 6px 5px 2px;
   font-weight: 600;
 }
-#custom-power:hover { background: #23485c; }
-
-#custom-settings {
-  background: #1a3344;
-  color: #7dd3fc;
-  padding: 0 10px;
-  border-radius: 6px;
-}
-#custom-settings:hover { background: #23485c; }
+#custom-power:hover { background: #23485c; color: #7dd3fc; }

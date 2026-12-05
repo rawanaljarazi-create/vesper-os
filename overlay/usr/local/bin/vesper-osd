@@ -1,0 +1,68 @@
+#!/bin/sh
+# vesper-osd — volume / brightness keys with an on-screen bar (wob).
+#   vesper-osd volume up|down|mute    vesper-osd mic mute
+#   vesper-osd brightness up|down
+# Works without wob too (the change still happens, just no bar).
+set -u
+run="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+fifo="$run/vesper-osd.fifo"
+ini=/usr/share/vesper/wob.ini
+
+ensure_wob() {
+	command -v wob >/dev/null 2>&1 || return 1
+	[ -n "${WAYLAND_DISPLAY:-}" ] || return 1
+	if [ ! -p "$fifo" ]; then
+		rm -f "$fifo"
+		mkfifo -m 0600 "$fifo" 2>/dev/null || return 1
+	fi
+	if [ -r "$run/vesper-osd.pid" ] && kill -0 "$(cat "$run/vesper-osd.pid" 2>/dev/null)" 2>/dev/null; then
+		return 0
+	fi
+	# Open the FIFO read-write so wob never sees EOF between key presses.
+	wob -c "$ini" 0<>"$fifo" >/dev/null 2>&1 &
+	echo $! > "$run/vesper-osd.pid"
+	return 0
+}
+
+show() {
+	# show VALUE [style]
+	ensure_wob || return 0
+	printf '%s%s\n' "$1" "${2:+ $2}" > "$fifo" 2>/dev/null || true
+}
+
+vol_state() {
+	# prints "<percent> <muted:0|1>" for the default sink (or source with $1=@DEFAULT_AUDIO_SOURCE@)
+	_t=$(wpctl get-volume "${1:-@DEFAULT_AUDIO_SINK@}" 2>/dev/null) || { echo "0 0"; return; }
+	_p=$(printf '%s\n' "$_t" | awk '{ printf "%d", $2 * 100 + 0.5 }')
+	case "$_t" in *MUTED*) echo "${_p:-0} 1" ;; *) echo "${_p:-0} 0" ;; esac
+}
+
+case "${1:-}:${2:-}" in
+	volume:up)
+		wpctl set-mute @DEFAULT_AUDIO_SINK@ 0 2>/dev/null
+		wpctl set-volume -l 1.5 @DEFAULT_AUDIO_SINK@ 5%+ 2>/dev/null ;;
+	volume:down) wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%- 2>/dev/null ;;
+	volume:mute) wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle 2>/dev/null ;;
+	mic:mute)
+		wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle 2>/dev/null
+		set -- $(vol_state @DEFAULT_AUDIO_SOURCE@)
+		if [ "$2" = 1 ]; then show 0 muted; else show "$1"; fi
+		exit 0 ;;
+	brightness:up) brightnessctl -q set +5% 2>/dev/null || brightnessctl set +5% >/dev/null 2>&1 ;;
+	brightness:down) brightnessctl -q -n2 set 5%- 2>/dev/null || brightnessctl set 5%- >/dev/null 2>&1 ;;
+	*)
+		echo "usage: vesper-osd volume up|down|mute | mic mute | brightness up|down" >&2
+		exit 2 ;;
+esac
+
+case "$1" in
+	volume)
+		set -- $(vol_state)
+		if [ "$2" = 1 ]; then show "$1" muted; else show "$1"; fi ;;
+	brightness)
+		_c=$(brightnessctl get 2>/dev/null); _m=$(brightnessctl max 2>/dev/null)
+		if [ -n "$_c" ] && [ -n "$_m" ] && [ "$_m" -gt 0 ]; then
+			show $(( (_c * 100 + _m / 2) / _m ))
+		fi ;;
+esac
+exit 0

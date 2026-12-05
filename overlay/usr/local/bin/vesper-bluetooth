@@ -1,0 +1,59 @@
+#!/bin/sh
+# vesper-bluetooth — small Bluetooth menu (fuzzel + bluetoothctl).
+# Headphones/speakers play through PipeWire (WirePlumber bluez support).
+set -u
+command -v bluetoothctl >/dev/null 2>&1 || { notify-send -a VesperOS "Bluetooth" "bluetoothctl is not installed" 2>/dev/null; exit 1; }
+menu() { fuzzel --dmenu --prompt "$1" --lines "${2:-8}"; }
+note() { command -v notify-send >/dev/null 2>&1 && notify-send -a VesperOS -i bluetooth "Bluetooth" "$1" || true; }
+bt() { timeout "${T:-8}" bluetoothctl "$@" 2>/dev/null; }
+
+if ! bt show >/dev/null 2>&1 || ! bt show | grep -q 'Controller'; then
+	note "No Bluetooth adapter found (is the bluetooth service running?)"
+	exit 1
+fi
+powered=$(bt show | awk '/Powered:/ { print $2; exit }')
+if [ "$powered" != yes ]; then
+	choice=$(printf 'Turn Bluetooth on\nCancel\n' | menu 'Bluetooth: ' 2) || exit 0
+	[ "$choice" = "Turn Bluetooth on" ] || exit 0
+	rfkill unblock bluetooth 2>/dev/null || true
+	bt power on >/dev/null || { note "Could not power on the adapter"; exit 1; }
+fi
+
+list_devices() {
+	bt devices | while read -r _ mac name; do
+		[ -n "$mac" ] || continue
+		info=$(bt info "$mac")
+		state=""
+		printf '%s\n' "$info" | grep -q 'Connected: yes' && state="connected"
+		[ -z "$state" ] && printf '%s\n' "$info" | grep -q 'Paired: yes' && state="paired"
+		printf '%s  [%s]  %s\n' "$name" "${state:-new}" "$mac"
+	done
+}
+
+choice=$( { list_devices; printf 'Scan for devices (10 s)\nTurn Bluetooth off\n'; } | menu 'Bluetooth: ' 10) || exit 0
+case "$choice" in
+	"Scan for devices (10 s)")
+		note "Scanning for 10 seconds… put your device in pairing mode"
+		T=12 bt --timeout 10 scan on >/dev/null
+		exec "$0" ;;
+	"Turn Bluetooth off")
+		bt power off >/dev/null; note "Bluetooth off"; exit 0 ;;
+esac
+mac=$(printf '%s\n' "$choice" | awk '{ print $NF }')
+case "$choice" in
+	*"[connected]"*)
+		act=$(printf 'Disconnect\nRemove device\nCancel\n' | menu 'Device: ' 3) || exit 0 ;;
+	*"[paired]"*)
+		act=$(printf 'Connect\nRemove device\nCancel\n' | menu 'Device: ' 3) || exit 0 ;;
+	*) act="Pair and connect" ;;
+esac
+case "$act" in
+	Disconnect) bt disconnect "$mac" >/dev/null && note "Disconnected" ;;
+	Connect) T=20 bt connect "$mac" >/dev/null && note "Connected" || note "Could not connect" ;;
+	"Remove device") bt remove "$mac" >/dev/null && note "Removed" ;;
+	"Pair and connect")
+		T=30 bt pair "$mac" >/dev/null || { note "Pairing failed"; exit 1; }
+		bt trust "$mac" >/dev/null
+		T=20 bt connect "$mac" >/dev/null && note "Connected — audio devices switch automatically" || note "Paired, but could not connect" ;;
+esac
+exit 0

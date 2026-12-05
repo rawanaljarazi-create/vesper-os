@@ -1,0 +1,4 @@
+#!/bin/sh
+# vesper-lock — the VesperOS 4.0 lock screen (swaylock + /etc/swaylock/config).
+pgrep -u "$(id -u)" -x swaylock >/dev/null 2>&1 && exit 0
+exec swaylock -f "$@"

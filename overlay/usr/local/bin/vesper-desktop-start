@@ -1,0 +1,56 @@
+#!/bin/sh
+# vesper-desktop-start — VesperOS 4.0 session helpers, run once from Hyprland.
+# Notifications (swaync, mako fallback), night light, idle/lock, update notices.
+set -u
+
+# Software rendering (VM / safe graphics): keep it light.
+if [ "${LIBGL_ALWAYS_SOFTWARE:-}" = 1 ] || [ "${VESPER_SAFE:-}" = 1 ]; then
+	hyprctl --batch "keyword decoration:blur:enabled false ; keyword decoration:shadow:enabled false" >/dev/null 2>&1 || true
+fi
+
+# GTK4 (swaync) without a hardware GL driver (VMs, safe graphics): use the
+# cairo renderer instead of probing Vulkan/EGL.
+hw_gl() {
+	for _d in /sys/class/drm/card*/device/driver; do
+		[ -e "$_d" ] || continue
+		case "$(basename "$(readlink -f "$_d")")" in
+			amdgpu|radeon|i915|xe|nouveau) return 0 ;;
+		esac
+	done
+	return 1
+}
+if ! hw_gl || [ "${VESPER_SAFE:-}" = 1 ]; then
+	export GSK_RENDERER=cairo
+fi
+
+if command -v swaync >/dev/null 2>&1; then
+	# Keep the notification center running: restart it if it exits, but give
+	# up after 5 quick failures in a row (each under 30 s) so a broken setup
+	# cannot spin. Log: $XDG_RUNTIME_DIR/swaync.log
+	if ! pgrep -u "$(id -u)" -x swaync >/dev/null 2>&1; then
+		(
+			_log="${XDG_RUNTIME_DIR:-/tmp}/swaync.log"
+			_fails=0
+			sleep 1
+			while [ "$_fails" -lt 5 ]; do
+				_t0=$(date +%s)
+				swaync >>"$_log" 2>&1
+				if [ $(( $(date +%s) - _t0 )) -lt 30 ]; then
+					_fails=$((_fails + 1))
+				else
+					_fails=0
+				fi
+				# Another instance took over (e.g. started by hand): stop here.
+				sleep 2
+				pgrep -u "$(id -u)" -x swaync >/dev/null 2>&1 && break
+			done
+		) &
+	fi
+elif command -v mako >/dev/null 2>&1; then
+	pgrep -u "$(id -u)" -x mako >/dev/null 2>&1 || mako >/dev/null 2>&1 &
+fi
+
+/usr/local/bin/vesper-nightlight restore >/dev/null 2>&1 || true
+/usr/local/bin/vesper-idle >/dev/null 2>&1 &
+/usr/local/bin/vesper-update-notify >/dev/null 2>&1 &
+exit 0

@@ -1,0 +1,38 @@
+#!/bin/sh
+# vesper-nightlight — warm the screen for the evening (Hyprland screen shader).
+#   vesper-nightlight [toggle|on|off|status|restore]
+# The choice is remembered in ~/.config/vesper/nightlight and restored at login.
+set -u
+state="${XDG_CONFIG_HOME:-$HOME/.config}/vesper/nightlight"
+shader=/usr/share/vesper/hypr/nightlight.frag
+
+is_on() { [ -f "$state" ] && [ "$(cat "$state" 2>/dev/null)" = on ]; }
+save() {
+	mkdir -p "$(dirname "$state")"; printf '%s\n' "$1" > "$state"
+	pkill -43 -x waybar 2>/dev/null || true
+}
+apply_on() {
+	hyprctl keyword decoration:screen_shader "$shader" >/dev/null 2>&1 || return 1
+	command -v notify-send >/dev/null 2>&1 && notify-send -a VesperOS -t 1500 -h string:x-canonical-private-synchronous:nightlight "Night light on" || true
+}
+apply_off() {
+	hyprctl keyword decoration:screen_shader "[[EMPTY]]" >/dev/null 2>&1 || true
+	command -v notify-send >/dev/null 2>&1 && notify-send -a VesperOS -t 1500 -h string:x-canonical-private-synchronous:nightlight "Night light off" || true
+}
+
+case "${1:-toggle}" in
+	on) save on; apply_on ;;
+	off) save off; apply_off ;;
+	toggle) if is_on; then save off; apply_off; else save on; apply_on; fi ;;
+	restore) if is_on; then hyprctl keyword decoration:screen_shader "$shader" >/dev/null 2>&1 || true; fi ;;
+	status) if is_on; then echo on; else echo off; fi ;;
+	swaync-state) if is_on; then echo true; else echo false; fi ;;
+	swaync-toggle)
+		# Called by the notification center toggle with SWAYNC_TOGGLE_STATE.
+		if [ "${SWAYNC_TOGGLE_STATE:-}" = true ]; then save on; apply_on; else save off; apply_off; fi ;;
+	waybar)
+		if is_on; then printf '{"text":"night","class":"on","tooltip":"Night light on (click to turn off)"}\n'
+		else printf '{"text":"night","class":"off","tooltip":"Night light off (click to turn on)"}\n'; fi ;;
+	*) echo "usage: vesper-nightlight [toggle|on|off|status|restore]" >&2; exit 2 ;;
+esac
+exit 0

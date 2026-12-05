@@ -4,7 +4,7 @@
 # without repartitioning, formatting, or touching user data.
 set -eu
 
-SCRIPT_VERSION="4.0.0-beta8"
+SCRIPT_VERSION="4.0.0"
 STABLE_REPO="rawanaljarazi-create/vesper-os"
 BETA_REPO="rawanaljarazi-create/vesper-os-beta"
 CHANNEL_FILE="${VESPER_UPDATE_CHANNEL_FILE:-/etc/vesper/update-channel}"
@@ -207,7 +207,7 @@ ver_pre_num() {
 }
 
 # Return 0 if $1 is older than $2 (leading v ignored).
-# 4.0.0-preview1 < 4.0.0-beta2 < 4.0.0-beta3 < 4.0.0-beta4 < 4.0.0-beta5 < 4.0.0-beta6 < 4.0.0-beta8 < 4.0.0 < 4.0.1
+# 4.0.0-preview1 < 4.0.0-beta2 < ... < 4.0.0-beta8 < 4.0.0 < 4.0.1
 ver_lt() {
 	_a=$(norm_ver "$1")
 	_b=$(norm_ver "$2")
@@ -707,6 +707,16 @@ migrate_to_current() {
 	fi
 	if [ -x /usr/local/bin/vesper-container ]; then
 		/usr/local/bin/vesper-container prune-shortcuts >/dev/null 2>&1 || true
+	fi
+	# 4.0: new services and the new look for unmodified default configs.
+	if command -v rc-update >/dev/null 2>&1; then
+		for _s in bluetooth vesper-power-profiles; do
+			[ -x /etc/init.d/$_s ] && rc-update add $_s default 2>/dev/null || true
+		done
+	fi
+	if [ -x /usr/local/sbin/vesper-look-migrate ]; then
+		log "applying the 4.0 look to unmodified default configs"
+		/usr/local/sbin/vesper-look-migrate || true
 	fi
 }
 

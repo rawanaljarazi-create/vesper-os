@@ -1,0 +1,13 @@
+#!/bin/sh
+# vesper-idle — lock after 10 min idle, screen off after 11, lock before sleep.
+# The live ISO only turns the screen off (no lock on a demo session).
+command -v swayidle >/dev/null 2>&1 || exit 0
+pkill -u "$(id -u)" -x swayidle 2>/dev/null || true
+if [ -e /run/vesper-live ] || [ -d /media/vesper-iso/live ]; then
+	exec swayidle -w \
+		timeout 660 'hyprctl dispatch dpms off' resume 'hyprctl dispatch dpms on'
+fi
+exec swayidle -w \
+	timeout 600 'vesper-lock' \
+	timeout 660 'hyprctl dispatch dpms off' resume 'hyprctl dispatch dpms on' \
+	before-sleep 'vesper-lock'

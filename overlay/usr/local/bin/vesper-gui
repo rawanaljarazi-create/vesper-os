@@ -141,12 +141,36 @@ def window_settings():
     pal.get_style_context().add_class("accent")
     box.pack_start(pal, False, False, 0)
 
+    wp_dir = "/usr/share/vesper/wallpapers"
+    wp_choices = [("Default (Dusk)", "/usr/share/vesper/wallpaper.png")]
+    try:
+        for f in sorted(os.listdir(wp_dir)):
+            if f.lower().endswith((".png", ".jpg", ".jpeg")):
+                wp_choices.append((os.path.splitext(f)[0].capitalize(), os.path.join(wp_dir, f)))
+    except OSError:
+        pass
+    wp_combo = Gtk.ComboBoxText()
+    for label, _path in wp_choices:
+        wp_combo.append_text(label)
+    wp_combo.set_active(0)
+    box.pack_start(wp_combo, False, False, 0)
+
     def set_bg(_b):
-        wp = "/usr/share/vesper/wallpaper.png"
-        if shutil_which("swaybg") and os.path.isfile(wp):
-            subprocess.Popen(["swaybg", "-i", wp, "-m", "fill"])
+        i = wp_combo.get_active()
+        wp = wp_choices[i][1] if 0 <= i < len(wp_choices) else "/usr/share/vesper/wallpaper.png"
+        if os.path.isfile(wp):
+            if shutil_which("vesper-wallpaper"):
+                subprocess.Popen(["vesper-wallpaper", wp])
+            elif shutil_which("swaybg"):
+                subprocess.Popen(["swaybg", "-i", wp, "-m", "fill"])
 
     box.pack_start(btn("Apply wallpaper", set_bg), False, False, 0)
+
+    def toggle_night(_b):
+        if shutil_which("vesper-nightlight"):
+            subprocess.Popen(["vesper-nightlight", "toggle"])
+
+    box.pack_start(btn("Night light on / off  (Super+Shift+N)", toggle_night), False, False, 0)
     nb.append_page(box, Gtk.Label(label="Appearance"))
 
     # Network
@@ -645,6 +669,12 @@ def window_containers():
     form.pack_start(dist_e, True, True, 0)
     form.pack_start(app_e, True, True, 0)
     form.pack_start(hs_chk, False, False, 0)
+    net_chk = Gtk.CheckButton(label="Private net")
+    net_chk.set_tooltip_text(
+        "Own network namespace. A started machine gets internet through NAT "
+        "(vesper0) but cannot reach host services."
+    )
+    form.pack_start(net_chk, False, False, 0)
 
     row = Gtk.Box(spacing=8)
     box.pack_start(row, False, False, 0)
@@ -694,6 +724,8 @@ def window_containers():
         args = ["create", n, dist]
         if hs_chk.get_active():
             args.append("--hotswap")
+        if net_chk.get_active():
+            args += ["--net", "private"]
         run_admin(args, f"Creating {n}")
 
     def do_start(_b):
@@ -718,6 +750,19 @@ def window_containers():
         run_admin(["hotswap", n, on], f"Hotswap {on} for {n}")
 
     hs_chk.connect("toggled", do_hotswap_toggle)
+
+    def do_net_toggle(_b):
+        n = machine()
+        if not n:
+            return
+        rc, out = run_cmd(["vesper-ctl", "container", "list"], timeout=20)
+        names = {line.split()[0] for line in (out or "").splitlines()[1:] if line.split()}
+        if n not in names:
+            return
+        mode = "private" if net_chk.get_active() else "shared"
+        run_admin(["net", n, mode], f"Network {mode} for {n}")
+
+    net_chk.connect("toggled", do_net_toggle)
 
     def do_enter_hotswap(_b):
         n = need_name()
@@ -824,6 +869,36 @@ def window_containers():
         if n:
             run_admin(["snapshot", n], f"Snapshot {n}")
 
+    def do_snapshots(_b):
+        n = need_name()
+        if not n:
+            return
+        def work():
+            rc, out = run_cmd(["vesper-ctl", "container", "snapshots", n], timeout=20)
+            GLib.idle_add(append, (out or "") + "\n")
+            GLib.idle_add(set_status, "Snapshots listed. Put a snapshot name in the app field to delete it.")
+        threading.Thread(target=work, daemon=True).start()
+
+    def do_snapshot_delete(_b):
+        n = need_name()
+        snap = app_e.get_text().strip()
+        if not n:
+            return
+        if not snap:
+            set_status("Enter the snapshot name in the app field (see Snapshots).")
+            return
+        dlg = Gtk.MessageDialog(
+            transient_for=win, modal=True,
+            message_type=Gtk.MessageType.WARNING,
+            buttons=Gtk.ButtonsType.YES_NO,
+            text=f"Delete snapshot {snap} of {n}?",
+        )
+        dlg.format_secondary_text("The snapshot files are removed. The machine itself is not touched.")
+        resp = dlg.run()
+        dlg.destroy()
+        if resp == Gtk.ResponseType.YES:
+            run_admin(["snapshot-delete", n, snap], f"Deleting snapshot {snap}")
+
     def do_clone(_b):
         n = need_name()
         dest = dist_e.get_text().strip()
@@ -853,12 +928,177 @@ def window_containers():
     row2.pack_start(btn("Shortcut", do_shortcut), False, False, 0)
     row2.pack_start(btn("Scan apps", do_shortcuts), False, False, 0)
     row2.pack_start(btn("Snapshot", do_snapshot), False, False, 0)
+    row2.pack_start(btn("Snapshots", do_snapshots), False, False, 0)
+    row2.pack_start(btn("Delete snapshot", do_snapshot_delete), False, False, 0)
     row2.pack_start(btn("Clone", do_clone), False, False, 0)
     row2.pack_start(btn("Enter (hotswap)", do_enter_hotswap, accent=True), False, False, 0)
     row2.pack_start(btn("Remove", do_remove), False, False, 0)
 
     refresh()
     win.show_all()
+    return win
+
+
+def window_install():
+    """Lean graphical front end for vesper-install (the terminal does the work)."""
+    import json
+    win = Gtk.Window(title="Install VesperOS")
+    win.set_default_size(640, 520)
+    win.connect("destroy", Gtk.main_quit)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=16)
+    win.add(box)
+    title = Gtk.Label(xalign=0)
+    title.set_markup('<span size="x-large" weight="bold">Install VesperOS</span>')
+    box.pack_start(title, False, False, 0)
+    sub = Gtk.Label(
+        label="Pick where to install. The installer opens in a terminal, shows the "
+        "full plan, and asks you to type the target before anything is written.",
+        xalign=0,
+    )
+    sub.set_line_wrap(True)
+    sub.get_style_context().add_class("muted")
+    box.pack_start(sub, False, False, 0)
+
+    uefi = os.path.isdir("/sys/firmware/efi")
+
+    def lsblk():
+        rc, out = run_cmd(["lsblk", "-J", "-b", "-p", "-o", "NAME,SIZE,TYPE,FSTYPE,LABEL,MODEL,PARTTYPE,MOUNTPOINT"], timeout=10)
+        try:
+            return json.loads(out).get("blockdevices", []) if rc == 0 else []
+        except ValueError:
+            return []
+
+    def gib(b):
+        try:
+            return f"{int(b) / 1073741824:.1f} GiB"
+        except (TypeError, ValueError):
+            return "?"
+
+    devs = [d for d in lsblk() if d.get("type") == "disk" and not str(d.get("name", "")).startswith(("/dev/loop", "/dev/sr", "/dev/zram"))]
+
+    mode_erase = Gtk.RadioButton.new_with_label_from_widget(None, "Erase a whole disk and install")
+    mode_free = Gtk.RadioButton.new_with_label_from_widget(mode_erase, "Install alongside (use the free, unallocated space on a disk)")
+    mode_part = Gtk.RadioButton.new_with_label_from_widget(mode_erase, "Install into a partition I choose (it is formatted)")
+    for w in (mode_erase, mode_free, mode_part):
+        box.pack_start(w, False, False, 0)
+    if not uefi:
+        for w in (mode_free, mode_part):
+            w.set_sensitive(False)
+            w.set_tooltip_text("Dual boot needs UEFI firmware.")
+
+    grid = Gtk.Grid(column_spacing=10, row_spacing=8)
+    box.pack_start(grid, False, False, 0)
+    disk_c = Gtk.ComboBoxText()
+    for d in devs:
+        disk_c.append(d["name"], f'{d["name"]}  {gib(d.get("size"))}  {d.get("model") or ""}'.strip())
+    if devs:
+        disk_c.set_active(0)
+    part_c = Gtk.ComboBoxText()
+    host_e = Gtk.Entry(text="vesper")
+    user_e = Gtk.Entry(text="vesper")
+    swap_chk = Gtk.CheckButton(label="Add swap (RAM size, enables hibernate)")
+    rows = [("Disk", disk_c), ("Partition", part_c), ("Hostname", host_e), ("User", user_e)]
+    for i, (lab, w) in enumerate(rows):
+        l = Gtk.Label(label=lab, xalign=0)
+        l.get_style_context().add_class("muted")
+        grid.attach(l, 0, i, 1, 1)
+        grid.attach(w, 1, i, 1, 1)
+        w.set_hexpand(True)
+    grid.attach(swap_chk, 1, len(rows), 1, 1)
+
+    info = Gtk.Label(xalign=0)
+    info.set_line_wrap(True)
+    box.pack_start(info, False, False, 0)
+    note = Gtk.Label(
+        label="Dual boot: shrink Windows first (Disk Management → Shrink volume) to make free space. "
+        "Windows Boot Manager is kept and listed in the VesperOS boot menu. "
+        "Disk encryption is not offered in this version.",
+        xalign=0,
+    )
+    note.set_line_wrap(True)
+    note.get_style_context().add_class("muted")
+    box.pack_start(note, False, False, 0)
+
+    def fill_parts(*_a):
+        part_c.remove_all()
+        name = disk_c.get_active_id()
+        for d in devs:
+            if d.get("name") != name:
+                continue
+            for c in d.get("children") or []:
+                if c.get("type") != "part":
+                    continue
+                if (c.get("parttype") or "").lower() == "c12a7328-f81f-11d2-ba4b-00a0c93ec93b":
+                    continue  # never offer the EFI System Partition
+                desc = f'{c["name"]}  {gib(c.get("size"))}  {c.get("fstype") or "empty"}  {c.get("label") or ""}'
+                if c.get("mountpoint"):
+                    desc += "  (mounted)"
+                part_c.append(c["name"], desc.strip())
+        if part_c.get_model() is not None and len(part_c.get_model()) > 0:
+            part_c.set_active(0)
+        update()
+
+    def update(*_a):
+        part_c.set_sensitive(mode_part.get_active())
+        swap_chk.set_sensitive(mode_erase.get_active())
+        d = disk_c.get_active_id() or "?"
+        if mode_erase.get_active():
+            info.set_markup(f'<span foreground="#e0a3a3">Everything on {d} will be erased.</span>')
+        elif mode_free.get_active():
+            info.set_markup(f'<span foreground="{ACCENT}">A new partition is created in the largest free space on {d}. Nothing else is touched.</span>')
+        else:
+            p = part_c.get_active_id() or "?"
+            info.set_markup(f'<span foreground="#e8d9a8">Only {p} is formatted. Other partitions are kept.</span>')
+
+    for w in (mode_erase, mode_free, mode_part):
+        w.connect("toggled", update)
+    disk_c.connect("changed", fill_parts)
+    part_c.connect("changed", update)
+    fill_parts()
+
+    def mem_gib():
+        try:
+            with open("/proc/meminfo") as fh:
+                kb = int(fh.readline().split()[1])
+            return max(2, round(kb / 1048576 + 0.49))
+        except (OSError, ValueError, IndexError):
+            return 4
+
+    def start(_b):
+        args = ["vesper-install"]
+        if mode_part.get_active():
+            p = part_c.get_active_id()
+            if not p:
+                info.set_text("Choose a partition.")
+                return
+            args += ["--root-part", p]
+        else:
+            d = disk_c.get_active_id()
+            if not d:
+                info.set_text("Choose a disk.")
+                return
+            args += ["--disk", d]
+            if mode_free.get_active():
+                args.append("--alongside")
+            elif swap_chk.get_active():
+                args += ["--swap", f"{mem_gib()}G"]
+        host = host_e.get_text().strip() or "vesper"
+        user = user_e.get_text().strip() or "vesper"
+        args += ["--hostname", host, "--user", user]
+        term = shutil_which("foot") or "foot"
+        line = " ".join(shlex.quote(a) for a in args)
+        script = (f"echo; echo 'Running: doas {line}'; echo; doas {line}; "
+                  "echo; echo 'Press Enter to close.'; read _")
+        subprocess.Popen([term, "-T", "VesperOS installer", "sh", "-c", script])
+
+    bar = Gtk.Box(spacing=8)
+    box.pack_end(bar, False, False, 0)
+    bar.pack_end(btn("Review and install…", start, accent=True), False, False, 0)
+    bar.pack_end(btn("Cancel", lambda _b: win.destroy()), False, False, 0)
+    if not devs:
+        info.set_text("No disks found.")
+    win.show_all()
+    update()
     return win
 
 
@@ -872,6 +1112,8 @@ def main():
         window_store()
     elif mode in ("containers", "container", "machines"):
         window_containers()
+    elif mode in ("install", "installer"):
+        window_install()
     else:
         window_settings()
     Gtk.main()

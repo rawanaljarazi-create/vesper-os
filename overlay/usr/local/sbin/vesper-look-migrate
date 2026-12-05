@@ -1,0 +1,90 @@
+#!/bin/sh
+# vesper-look-migrate — VesperOS 4.0 look & feel for existing users.
+# Only configs that are still an unmodified VesperOS default are changed;
+# anything you edited is left alone. Originals are kept as *.pre-4.0.
+#   vesper-look-migrate            all homes (root; first boot after update)
+#   vesper-look-migrate --reset    current user only: adopt the 4.0 defaults
+#                                  even if edited (backup kept)
+set -u
+
+HYPR_DEFAULTS="752f9db5029db5372ca0a75575c5c4d73270edbc931810b6597d030d71f6f954 9397cd08b66c5b05c028464af6ded2fd7c02d6144a175dc42d06a0218c9a52c1 ca05098842cbea6d89e566d312c251b0d1d5c7a77eb3080dc5181784ecb03c0f cbba4376898843c46235547df50db219a768c7f18b0fcb76492d6dab55328641 f8111923b56b49d8c5c6247b5a6865ceb2267629cc1e1ed06420cc00c7c114ed "
+WAYBAR_CFG_DEFAULTS="0d48eb9ecaac51f0eaf915b0f8efd54c030211c30e9f9d75e7fa1480db586b08 bae50f06396a76970afc834ae537e8b380d1647520685331c70fbc4b764d1164 d57f79d96d31c8bbcdcd46e949ebf36001fbaf7685515746752b6511e2af4a89 f7f1f6e88175a4fc1994715b7136df1bc9359d93f46e0c57b6d1e8e4ae2b53a2 "
+WAYBAR_CSS_DEFAULTS="1cea1a3bc77b8feda9a472d977fcc7a4c24a998643847e70143f862fb0673fac b43cbbcc316486631cb31a37086c658f8c47c0c97dfd4d73af253914ff68646a "
+FUZZEL_DEFAULTS="56993360c2d30e3f838e7828fd3b83f123e1c2aa2a0d5c78cedc299f2dc24d2c 922d410614724ae32e8c0703fa22c4650faea51461ae20cd4b74990bda082088"
+MARK=/var/lib/vesper/look-4.0.done
+
+norm_hash() {
+	grep -v '^[[:space:]]*#' "$1" 2>/dev/null | grep -v '^[[:space:]]*//' \
+		| sed 's/[[:space:]]*$//' | grep -v '^$' | sha256sum | cut -c1-64
+}
+is_default() {
+	# is_default FILE "HASHES"
+	[ -f "$1" ] || return 1
+	_h=$(norm_hash "$1")
+	for _d in $2; do [ "$_h" = "$_d" ] && return 0; done
+	return 1
+}
+owner_of() { stat -c '%u:%g' "$1" 2>/dev/null || echo 0:0; }
+
+write_thin_hypr() {
+	_f=$1
+	_own=$(owner_of "$_f")
+	cp -a "$_f" "$_f.pre-4.0" 2>/dev/null || true
+	cat > "$_f" <<'HYPR'
+# VesperOS 4.0 — your Hyprland config
+# The VesperOS defaults (look, animations, keys) come from this file and
+# keep improving with updates:
+source = /usr/share/vesper/hypr/hyprland.conf
+
+# Your own settings go below; they override the defaults above.
+# Example:  bind = SUPER, M, exec, firefox
+HYPR
+	chown "$_own" "$_f" 2>/dev/null || true
+}
+
+retire() {
+	# Move a default file aside so the system default (/etc/xdg) applies.
+	[ -f "$1" ] || return 0
+	mv -f "$1" "$1.pre-4.0" 2>/dev/null || true
+}
+
+migrate_home() {
+	_home=$1
+	_force=${2:-0}
+	_hc="$_home/.config/hypr/hyprland.conf"
+	if [ -f "$_hc" ] && ! grep -q '^source *= */usr/share/vesper/hypr/hyprland.conf' "$_hc"; then
+		if [ "$_force" = 1 ] || is_default "$_hc" "$HYPR_DEFAULTS"; then
+			write_thin_hypr "$_hc"
+			echo "  $_hc -> 4.0 defaults (old copy: hyprland.conf.pre-4.0)"
+		fi
+	fi
+	_wc="$_home/.config/waybar/config.jsonc"
+	_ws="$_home/.config/waybar/style.css"
+	if [ "$_force" = 1 ] || is_default "$_wc" "$WAYBAR_CFG_DEFAULTS"; then
+		[ -f "$_wc" ] && { retire "$_wc"; echo "  $_wc -> system default"; }
+	fi
+	if [ "$_force" = 1 ] || is_default "$_ws" "$WAYBAR_CSS_DEFAULTS"; then
+		[ -f "$_ws" ] && { retire "$_ws"; echo "  $_ws -> system default"; }
+	fi
+	_fz="$_home/.config/fuzzel/fuzzel.ini"
+	if [ "$_force" = 1 ] || is_default "$_fz" "$FUZZEL_DEFAULTS"; then
+		[ -f "$_fz" ] && { retire "$_fz"; echo "  $_fz -> system default"; }
+	fi
+	return 0
+}
+
+if [ "${1:-}" = "--reset" ]; then
+	migrate_home "$HOME" 1
+	echo "Done. Log out and back in (or run: hyprctl reload) to see the 4.0 look."
+	exit 0
+fi
+
+[ "$(id -u)" -eq 0 ] || { echo "run as root, or use --reset for your own account" >&2; exit 1; }
+[ -f "$MARK" ] && [ "${1:-}" != "--again" ] && exit 0
+for _home in /home/* /root; do
+	[ -d "$_home/.config" ] || continue
+	migrate_home "$_home" 0
+done
+mkdir -p "$(dirname "$MARK")"
+date > "$MARK" 2>/dev/null || true
+exit 0

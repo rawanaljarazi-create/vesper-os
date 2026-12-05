@@ -1,5 +1,5 @@
 #!/bin/sh
-# make-iso.sh — build VesperOS 4.0.0-beta8, a bootable Alpine + Hyprland live ISO
+# make-iso.sh — build VesperOS 4.0.0, a bootable Alpine + Hyprland live ISO
 # Usage:
 #   ./scripts/make-iso.sh            # build + QEMU serial smoke test
 #   ./scripts/make-iso.sh build      # build only
@@ -15,7 +15,7 @@ ISOTREE="$STAGE/iso-tree"
 INITRAMFS_DIR="$STAGE/initramfs"
 RELEASES="$REPO/releases"
 OVERLAY="$REPO/overlay"
-ISO="$RELEASES/vesperos-4.0.0-beta8-x86_64.iso"
+ISO="$RELEASES/vesperos-4.0.0-x86_64.iso"
 ALPINE_VERSION="${ALPINE_VERSION:-3.24.4}"
 ALPINE_BRANCH="${ALPINE_BRANCH:-v3.24}"
 MINIROOTFS="alpine-minirootfs-${ALPINE_VERSION}-x86_64.tar.gz"
@@ -112,6 +112,8 @@ install_packages() {
 			hyprland waybar foot fuzzel swaybg \
 			firefox pcmanfm gvfs gvfs-fuse ntfs-3g udisks2 \
 			mako swaylock pamixer \
+			swaync wob swayidle wlsunset libnotify \
+			power-profiles-daemon pipewire-spa-bluez nftables \
 			dbus dbus-openrc dbus-x11 \
 			elogind elogind-openrc \
 			greetd greetd-agreety greetd-gtkgreet greetd-openrc \
@@ -314,6 +316,10 @@ apply_overlay_and_config() {
 		if [ -d /etc/skel ]; then
 			cp -a /etc/skel/. /home/vesper/ 2>/dev/null || true
 		fi
+		# 4.0: Waybar defaults live in /etc/xdg (no per-user copy); the live
+		# home must not keep a pre-4.0 copy from an older stage rootfs.
+		rm -f /home/vesper/.config/waybar/config.jsonc /home/vesper/.config/waybar/style.css /home/vesper/.config/fuzzel/fuzzel.ini
+		mkdir -p /var/lib/vesper && date > /var/lib/vesper/look-4.0.done
 		chown -R vesper:vesper /home/vesper
 		chmod 0711 /home/vesper
 
@@ -327,15 +333,15 @@ apply_overlay_and_config() {
 		for svc in udev udev-trigger udev-settle cgroups devfs sysfs dmesg; do
 			[ -x /etc/init.d/$svc ] && rc-update add $svc sysinit 2>/dev/null || true
 		done
-		for svc in hwclock modules sysctl hostname bootmisc syslog networking localmount loopback vesper-live-setup; do
+		for svc in hwclock modules sysctl hostname bootmisc syslog networking localmount swap loopback vesper-live-setup; do
 			[ -x /etc/init.d/$svc ] && rc-update add $svc boot 2>/dev/null || true
 		done
 		rc-update del dhcpcd default 2>/dev/null || true
-		for svc in dbus elogind acpid greetd iwd networkmanager bluetooth chronyd haveged local alsa; do
+		for svc in dbus elogind acpid greetd iwd networkmanager bluetooth chronyd haveged local alsa vesper-power-profiles; do
 			[ -x /etc/init.d/$svc ] && rc-update add $svc default 2>/dev/null || true
 		done
 
-		chmod +x /usr/local/libexec/vesper-enter /usr/local/bin/vesper-autostart /usr/local/bin/vesper-install /usr/local/bin/vesper-power /usr/local/bin/vesper-ctl /usr/local/bin/vesper-session /usr/local/bin/vesper-audio /usr/local/bin/vesper-waybar /usr/local/bin/vesper-update /usr/local/bin/vesper-gui /usr/local/bin/vesper-greeter /usr/local/bin/vesper-nspawn /usr/local/bin/vesper-container /usr/local/sbin/vesper-flatpak-fix /usr/local/sbin/vesper-grub-theme /usr/local/sbin/vesper-waybar-clock-hold /usr/local/sbin/vesper-fm-migrate /usr/local/sbin/vesper-sound-migrate /usr/local/sbin/vesper-nspawn-migrate /etc/init.d/vesper-live-setup /etc/local.d/vesper-ready.start /etc/local.d/vesper-flatpak.start /etc/local.d/vesper-grub-theme.start /etc/local.d/vesper-waybar-clock.start /etc/local.d/vesper-fm-migrate.start /etc/local.d/vesper-sound.start /etc/local.d/vesper-nspawn.start /etc/acpi/PWRF/00000080 /etc/acpi/handler.sh 2>/dev/null || true
+		chmod +x /usr/local/libexec/vesper-enter /usr/local/bin/vesper-autostart /usr/local/bin/vesper-install /usr/local/bin/vesper-power /usr/local/bin/vesper-ctl /usr/local/bin/vesper-session /usr/local/bin/vesper-audio /usr/local/bin/vesper-waybar /usr/local/bin/vesper-update /usr/local/bin/vesper-gui /usr/local/bin/vesper-greeter /usr/local/bin/vesper-nspawn /usr/local/bin/vesper-container /usr/local/sbin/vesper-flatpak-fix /usr/local/sbin/vesper-grub-theme /usr/local/sbin/vesper-waybar-clock-hold /usr/local/sbin/vesper-fm-migrate /usr/local/sbin/vesper-sound-migrate /usr/local/sbin/vesper-nspawn-migrate /etc/init.d/vesper-live-setup /etc/local.d/vesper-ready.start /etc/local.d/vesper-flatpak.start /etc/local.d/vesper-grub-theme.start /etc/local.d/vesper-waybar-clock.start /etc/local.d/vesper-fm-migrate.start /etc/local.d/vesper-sound.start /etc/local.d/vesper-nspawn.start /etc/acpi/PWRF/00000080 /etc/acpi/handler.sh /usr/local/bin/vesper-osd /usr/local/bin/vesper-nightlight /usr/local/bin/vesper-wallpaper /usr/local/bin/vesper-lock /usr/local/bin/vesper-idle /usr/local/bin/vesper-desktop-start /usr/local/bin/vesper-update-notify /usr/local/bin/vesper-bluetooth /usr/local/bin/vesper-powerprofile /usr/local/sbin/vesper-look-migrate /usr/local/sbin/vesper-nat /etc/init.d/vesper-power-profiles /etc/local.d/vesper-4.start 2>/dev/null || true
 
 		# inittab is provided by the overlay (BusyBox init starts OpenRC).
 		# Safety: greetd owns tty1; autologin vesper on serial for QEMU.
@@ -506,7 +512,7 @@ pack_iso() {
 	$SUDO chmod 644 "$ISOTREE/boot/vmlinuz-lts" "$ISOTREE/boot/initramfs-vesper"
 	$SUDO chown "$USER:$USER" "$ISOTREE/boot/vmlinuz-lts" "$ISOTREE/boot/initramfs-vesper" 2>/dev/null || true
 
-	echo "VesperOS 4.0.0-beta8 (Alpine $ALPINE_VERSION)" > "$ISOTREE/vesperos.version"
+	echo "VesperOS 4.0.0 (Alpine $ALPINE_VERSION)" > "$ISOTREE/vesperos.version"
 	cp "$OVERLAY/etc/os-release" "$ISOTREE/vesperos-release"
 
 	# Exclude runtime mountpoints and junk from the squashfs
@@ -545,6 +551,8 @@ run_test() {
 # ---- main ----
 check_tools
 mkdir -p "$STAGE" "$RELEASES"
+# grub-mkrescue needs a writable temp dir
+if [ -z "${TMPDIR:-}" ] || [ ! -w "${TMPDIR:-/tmp}" ]; then export TMPDIR="$STAGE/tmp"; mkdir -p "$TMPDIR"; fi
 
 case "$ACTION" in
 	build)

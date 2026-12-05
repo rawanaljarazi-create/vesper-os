@@ -1,5 +1,7 @@
 # VesperOS beta
 
+WARNING: If you have made a hotswap container, make sure to always hit the hotswap checkbox THEN start, OR click Enter (Hotswap).
+
 This repository is the **beta channel** for VesperOS.
 
 On an installed VesperOS system, `vesper-update` follows this repo when the
@@ -24,18 +26,42 @@ Beta ISOs are GitHub releases on this repository (regular releases, not
 GitHub prereleases, so `vesper-update` can see them at `/releases/latest`).
 See [Releases](https://github.com/rawanaljarazi-create/vesper-os-beta/releases).
 
-## Current beta
+## Current release
 
-**[VesperOS 4.0.0-beta8](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-beta8)**
-(`vesperos-4.0.0-beta8-x86_64.iso`, ~672 MiB)
+**[VesperOS 4.0.0](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0)**
+(`vesperos-4.0.0-x86_64.iso`, ~680 MiB). 4.0.0 is the final 4.0 release; it
+is published on this beta channel first.
 
 ```
-f6b9b6c49d4b6ed2b3687b7cb865113347d9ca54d6e5c171e1ab839633e2debe  vesperos-4.0.0-beta8-x86_64.iso
+12d6603b94e1d39e23d4cdfe589180bdab2cfe661b1c369b5b3732e9ab01fef8  vesperos-4.0.0-x86_64.iso
+```
+
+Beta testers on any 4.0 preview/beta (or on 3.0.6 with the beta channel):
+
+```bash
+doas vesper-update --channel beta
+doas vesper-update
+# reboot; switch back later with: doas vesper-update --channel stable
 ```
 
 ## Changelog
 
-> **Hotswap status (TTY):** Ubuntu works on hardware. Fedora and Debian TTY login are fixed in 4.0.0-beta8 (Fedora images were missing `/bin/login`; Debian `getty@tty1` needs `/dev/tty0`, plus `dbus`/`libpam-systemd`). Desktop-mode hotswap is still deferred. If you get stuck, press Ctrl+Alt+F2 and run `doas vesper-ctl container stop <name>`.
+> **Hotswap status (TTY):** Ubuntu works on hardware. Fedora and Debian TTY login are fixed since 4.0.0-beta8. Desktop-mode hotswap is still deferred. If you get stuck, press Ctrl+Alt+F2 and run `doas vesper-ctl container stop <name>`.
+
+**[4.0.0](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0)** — VesperOS 4.0 final. Everything from the 4.0 previews and betas (container shortcuts, snapshots and clones, more distros, the Containers window, rollback, TTY hotswap), plus:
+- **New look.** A floating, frosted Waybar; softer, quicker Hyprland animations (ease-out, no bounce); rounded corners and soft shadows; a refreshed launcher; four new abstract wallpapers (Dusk, Aurora, Contours, Glass; pick one in Settings → Appearance); a new lock screen (blurred wallpaper, clean ring).
+- **Notification center** (SwayNotificationCenter): Super+N or the dot on the bar. Do not disturb, clear all, and quick toggles (night light, Bluetooth, power mode, lock).
+- **On-screen volume and brightness bar** for the media and brightness keys.
+- **Night light**: Super+Shift+N, the "night" button on the bar, or the notification center. Remembered across logins.
+- **Bluetooth audio**: PipeWire Bluetooth support is installed and the bluetooth service is on. Super+B (or the "bt" item on the bar) scans, pairs, connects, and disconnects. Headphones switch over automatically.
+- **Suspend and hibernate**: Suspend in the power menu (Super+Escape). The lid and sleep key are handled by elogind, and the screen locks before sleeping. Idle: lock after 10 minutes, screen off after 11. Hibernate appears only when a swap partition is active and the system boots with `resume=` (the installer's new `--swap` option sets this up; see below).
+- **Battery**: power-profiles-daemon under OpenRC (power saver / balanced / performance from the bar, the power menu, or the notification center), plus gentler disk writeback.
+- **Update notifications**: shortly after login, then every 6 hours, VesperOS checks the current channel (stable or beta) and shows a notification once per new version. Nothing is installed automatically. Turn it off with `touch ~/.config/vesper/no-update-notify`.
+- **Installer**: a graphical front end (`vesper-install --gui`, "Install VesperOS" on the live desktop) plus dual boot on UEFI: `--alongside` adds a partition in the free space next to Windows, `--root-part` installs into a partition you pick, and the existing EFI partition and Windows Boot Manager are kept (Windows shows up in the boot menu). `--swap 8G` adds a swap partition on whole-disk installs. The terminal still shows the full plan and asks you to type the target before anything is written.
+- **Containers**: `--net private` machines now get outbound internet through NAT (vesper0 bridge, nftables) when started, and still cannot reach host services. `vesper-ctl container net <name> shared|private` changes it later; `snapshot-delete <name> <snap>` removes a snapshot. The Containers window has a Private net toggle, Snapshots, and Delete snapshot. NixOS machines use a pinned, checksummed NixOS 26.05 image (with fallback).
+- Existing users: configs you never edited (Hyprland, Waybar, launcher) switch to the 4.0 look on the first boot after updating; anything you changed is left alone. To adopt the new look anyway: `vesper-look-migrate --reset` (your old files are kept as `*.pre-4.0`).
+
+Not in 4.0.0 (deferred): disk encryption in the installer, desktop environments inside containers, and desktop-mode hotswap (GPU/seat passthrough).
 
 **[4.0.0-beta8](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-beta8)** — TTY hotswap login for Fedora and Debian: existing machines are repaired on hotswap start (idempotent). Fedora container images only ship `util-linux-core`/`agetty`, so getty hung after the username; beta8 installs `util-linux` (or `util-linux-login` when that package exists), relaxes `pam_loginuid`, and allows root on `tty1` in `/etc/securetty`. Debian minbase already has `systemd-sysv`/`login`, but `getty@tty1` is conditioned on `/dev/tty0` (now bound with the console) and often lacks `dbus` and `libpam-systemd` (installed on create and on hotswap start). `console-getty` is enabled and the default target is set to `multi-user`. Host nspawn stdin is `/dev/null` (the VT is bound as the guest console).
 

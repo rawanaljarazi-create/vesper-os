@@ -1,13 +1,17 @@
 {
+  // VesperOS 4.0 — floating evening bar
   "layer": "top",
   "position": "top",
-  "height": 40,
-  "spacing": 6,
+  "height": 38,
+  "margin-top": 8,
+  "margin-left": 14,
+  "margin-right": 14,
+  "spacing": 4,
   "modules-left": ["custom/launcher", "hyprland/workspaces", "hyprland/window"],
   "modules-center": ["clock"],
-  "modules-right": ["pulseaudio", "network", "cpu", "memory", "battery", "custom/settings", "custom/power", "tray"],
+  "modules-right": ["pulseaudio", "bluetooth", "network", "battery", "custom/powerprofile", "custom/nightlight", "tray", "custom/notifications", "custom/settings", "custom/power"],
   "custom/launcher": {
-    "format": " Vesper ",
+    "format": "Vesper",
     "tooltip": "Open launcher",
     "on-click": "fuzzel"
   },
@@ -28,26 +32,30 @@
   },
   "network": {
     "format-wifi": "{essid}  {signalStrength}%",
-    "format-ethernet": "ethernet",
+    "format-ethernet": "wired",
     "format-disconnected": "offline",
     "tooltip-format": "{ifname} {ipaddr}",
     "on-click": "foot -e nmtui"
   },
   "pulseaudio": {
     "format": "vol {volume}%",
+    "format-bluetooth": "bt vol {volume}%",
     "format-muted": "muted",
     "on-click": "pavucontrol",
-    "on-click-right": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
-    "on-scroll-up": "wpctl set-volume -l 1.5 @DEFAULT_AUDIO_SINK@ 5%+",
-    "on-scroll-down": "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"
+    "on-click-right": "vesper-osd volume mute",
+    "on-scroll-up": "vesper-osd volume up",
+    "on-scroll-down": "vesper-osd volume down"
   },
-  "cpu": {
-    "format": "cpu {usage}%",
-    "interval": 3
-  },
-  "memory": {
-    "format": "mem {percentage}%",
-    "interval": 3
+  "bluetooth": {
+    "format": "bt",
+    "format-disabled": "bt off",
+    "format-off": "bt off",
+    "format-connected": "bt {device_alias}",
+    "format-no-controller": "",
+    "tooltip-format": "{controller_alias}  {status}",
+    "tooltip-format-connected": "{device_enumerate}",
+    "tooltip-format-enumerate-connected": "{device_alias}",
+    "on-click": "vesper-bluetooth"
   },
   "battery": {
     "states": { "warning": 25, "critical": 10 },
@@ -55,14 +63,49 @@
     "format-charging": "chg {capacity}%",
     "format-plugged": "ac {capacity}%"
   },
+  "custom/powerprofile": {
+    "exec": "vesper-powerprofile waybar",
+    "exec-if": "test -x /usr/libexec/power-profiles-daemon",
+    "return-type": "json",
+    "interval": 20,
+    "signal": 9,
+    "on-click": "vesper-powerprofile cycle"
+  },
+  "custom/nightlight": {
+    "exec": "vesper-nightlight waybar",
+    "return-type": "json",
+    "interval": "once",
+    "signal": 8,
+    "on-click": "vesper-nightlight toggle"
+  },
+  "custom/notifications": {
+    "exec": "swaync-client -swb",
+    "exec-if": "command -v swaync-client",
+    "return-type": "json",
+    "escape": true,
+    "format": "{icon}",
+    "format-icons": {
+      "notification": "●",
+      "none": "○",
+      "dnd-notification": "◐",
+      "dnd-none": "◌",
+      "inhibited-notification": "●",
+      "inhibited-none": "○",
+      "dnd-inhibited-notification": "◐",
+      "dnd-inhibited-none": "◌"
+    },
+    "tooltip": false,
+    "on-click": "swaync-client -t -sw",
+    "on-click-right": "swaync-client -d -sw"
+  },
   "custom/settings": {
-    "format": " settings ",
+    "format": "settings",
     "tooltip": "VesperOS settings",
     "on-click": "vesper-gui settings"
   },
   "custom/power": {
-    "format": " power ",
-    "tooltip": "Lock / logout / reboot / shutdown",
+    "format": "power",
+    "tooltip": "Lock / suspend / logout / reboot / shutdown",
     "on-click": "vesper-power"
   },
   "tray": { "spacing": 8 }

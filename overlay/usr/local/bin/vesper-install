@@ -3,7 +3,7 @@
 # Copies the live rootfs (not vanilla Alpine) and installs GRUB.
 set -eu
 
-VERSION="4.0.0-beta8"
+VERSION="4.0.0"
 YES=0
 DRY=0
 DISK=""
@@ -12,6 +12,11 @@ TIMEZONE="Asia/Amman"
 USERNAME="vesper"
 KEEP_PASSWORDS=1
 MOUNTPOINT="/mnt/vesper-target"
+MODE=erase          # erase | free | part
+ROOT_PART=""
+EFI_PART=""
+SWAP_SIZE=""
+ESP_GUID="c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
 
 usage() {
 	cat <<USAGE
@@ -21,6 +26,18 @@ vesper-install $VERSION — install VesperOS onto a disk
   vesper-install --disk /dev/sda  Select a disk (still asks for confirmation)
   vesper-install --dry-run        Print the plan; do not write anything
   vesper-install --help           This help
+  vesper-install --gui            Graphical installer (wraps this script)
+
+Dual boot (UEFI only; keeps Windows or another OS and its boot loader):
+  vesper-install --disk DEV --alongside
+                      Create a new partition in the largest unallocated
+                      space on DEV (shrink Windows first, e.g. in Windows
+                      Disk Management) and install there.
+  vesper-install --root-part PART
+                      Install into an existing partition (it is formatted;
+                      every other partition is left alone).
+  --efi-part PART     EFI System Partition to use (default: the one on the
+                      same disk). It is never formatted in dual-boot mode.
 
 Options:
   --disk DEV          Target block device (e.g. /dev/sda, /dev/nvme0n1)
@@ -30,12 +47,15 @@ Options:
   --timezone ZONE     Timezone (default: Asia/Amman)
   --user NAME         Login user (default: vesper)
   --keep-passwords    Keep the live passwords (vesper / vesper) [default]
+  --swap SIZE         Whole-disk install only: add a swap partition, e.g. 8G
+                      (needed for hibernate; use at least your RAM size)
 
 This installer copies the *current VesperOS* system (Hyprland desktop,
 firmware, branding, accounts) onto the chosen disk. It does NOT run
 setup-alpine and will not leave you with a vanilla Alpine install.
 
-WARNING: the chosen disk is fully repartitioned; all data on it is lost.
+WARNING: without --alongside / --root-part the chosen disk is fully
+repartitioned and all data on it is lost. Disk encryption is not offered yet.
 USAGE
 }
 
@@ -79,7 +99,8 @@ elevate_if_needed() {
 		case "$_a" in
 			-h|--help) _help=1 ;;
 			--dry-run) _dry=1 ;;
-			--disk) _disk=1 ;;
+			--disk|--root-part) _disk=1 ;;
+		--gui) _help=1 ;;
 		esac
 	done
 	if [ "$_help" -eq 1 ]; then
@@ -175,6 +196,20 @@ while [ $# -gt 0 ]; do
 			USERNAME=$2; shift
 			;;
 		--keep-passwords) KEEP_PASSWORDS=1 ;;
+		--alongside|--free-space) MODE=free ;;
+		--root-part)
+			[ $# -ge 2 ] || die "--root-part needs a partition"
+			ROOT_PART=$2; MODE=part; shift
+			;;
+		--efi-part)
+			[ $# -ge 2 ] || die "--efi-part needs a partition"
+			EFI_PART=$2; shift
+			;;
+		--swap)
+			[ $# -ge 2 ] || die "--swap needs a size (e.g. 8G)"
+			SWAP_SIZE=$2; shift
+			;;
+		--gui) exec /usr/local/bin/vesper-gui install ;;
 		*)
 			die "unknown option: $1 (try --help)"
 			;;
@@ -205,6 +240,14 @@ echo "Disks:"
 list_disks || echo "  (none detected)"
 echo
 
+if [ "$MODE" = part ]; then
+	case "$ROOT_PART" in /dev/*) ;; *) ROOT_PART="/dev/$ROOT_PART" ;; esac
+	[ -b "$ROOT_PART" ] || die "no such partition: $ROOT_PART"
+	[ "$(lsblk -dno TYPE "$ROOT_PART" 2>/dev/null)" = part ] || die "$ROOT_PART is not a partition"
+	_pk=$(lsblk -dno PKNAME "$ROOT_PART" 2>/dev/null)
+	[ -n "$_pk" ] || die "cannot find the disk that holds $ROOT_PART"
+	DISK="/dev/$_pk"
+fi
 if [ "$DRY" -eq 1 ] && [ -z "$DISK" ]; then
 	cat <<PLAN
 Plan (no disk selected):
@@ -244,16 +287,91 @@ if [ "$BYTES" -gt 0 ] && [ "$BYTES" -lt 8000000000 ]; then
 	die "$DISK is only $BYTES bytes; need at least 8 GiB"
 fi
 
-if [ "$FW" = UEFI ]; then
+SWAPP=""
+FREE_START=""
+FREE_SECTORS=""
+find_esp() {
+	# find_esp DISK — first EFI System Partition on DISK, else on any disk
+	for _scope in "$1" ""; do
+		# shellcheck disable=SC2086
+		_e=$(lsblk -nrpo NAME,PARTTYPE $_scope 2>/dev/null | awk -v g="$ESP_GUID" 'tolower($2)==g { print $1; exit }')
+		[ -n "$_e" ] && { printf '%s\n' "$_e"; return 0; }
+	done
+	return 1
+}
+if [ "$MODE" != erase ]; then
+	[ "$FW" = UEFI ] || die "dual-boot install needs UEFI firmware (on BIOS, install to a whole disk)"
+	[ -z "$SWAP_SIZE" ] || die "--swap is only for whole-disk installs"
+	if [ -n "$EFI_PART" ]; then
+		case "$EFI_PART" in /dev/*) ;; *) EFI_PART="/dev/$EFI_PART" ;; esac
+		[ -b "$EFI_PART" ] || die "no such EFI partition: $EFI_PART"
+	else
+		EFI_PART=$(find_esp "$DISK") || die "no EFI System Partition found; dual boot needs the one Windows (or the other OS) uses"
+	fi
+	EFI=$EFI_PART
+	[ "$(lsblk -dno FSTYPE "$EFI" 2>/dev/null)" = vfat ] || die "$EFI is not a FAT (vfat) EFI System Partition"
+fi
+if [ "$MODE" = part ]; then
+	ROOTP=$ROOT_PART
+	[ "$ROOTP" != "$EFI" ] || die "the root partition cannot be the EFI System Partition"
+	if grep -q "^$ROOTP " /proc/mounts; then die "$ROOTP is mounted; unmount it first"; fi
+	_pb=$(blockdev --getsize64 "$ROOTP" 2>/dev/null || echo 0)
+	[ "$_pb" -ge 8000000000 ] || die "$ROOTP is too small ($_pb bytes); need at least 8 GiB"
+	_old=$(lsblk -dno FSTYPE,LABEL,SIZE "$ROOTP" 2>/dev/null | tr -s ' ')
+	PART_DESC="existing partition $ROOTP (now: ${_old:-empty}) -> ext4, label VesperOS. Other partitions are untouched."
+	BOOT_DESC="GRUB x86_64-efi on the existing ESP $EFI (bootloader-id VesperOS; Windows Boot Manager stays and appears in the menu)"
+	WIPE_DESC="ONLY $ROOTP IS ERASED."
+	CONFIRM=$ROOTP
+elif [ "$MODE" = free ]; then
+	[ "$(lsblk -dno PTTYPE "$DISK" 2>/dev/null)" = gpt ] \
+		|| die "$DISK does not use GPT; --alongside supports GPT disks only"
+	# Largest unallocated region (in sectors).
+	_best=$(sfdisk -F "$DISK" 2>/dev/null | awk '$1 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ { if ($3 > m) { m = $3; s = $1 } } END { if (m) print s, m }')
+	[ -n "$_best" ] || die "no unallocated space on $DISK; shrink a partition first (e.g. in Windows Disk Management)"
+	FREE_START=${_best% *}
+	FREE_SECTORS=${_best#* }
+	_ss=$(blockdev --getss "$DISK" 2>/dev/null || echo 512)
+	_fb=$((FREE_SECTORS * _ss))
+	[ "$_fb" -ge 8000000000 ] || die "largest free space on $DISK is $((_fb / 1048576)) MiB; need at least 8 GiB"
+	PART_DESC="new ext4 partition in free space on $DISK (start sector $FREE_START, $((_fb / 1073741824)) GiB). Existing partitions are untouched."
+	BOOT_DESC="GRUB x86_64-efi on the existing ESP $EFI (bootloader-id VesperOS; Windows Boot Manager stays and appears in the menu)"
+	WIPE_DESC="Existing partitions on $DISK are NOT erased; only the free space is used."
+	CONFIRM=$DISK
+	ROOTP="(new partition)"
+elif [ "$FW" = UEFI ]; then
 	EFI=$(part_name "$DISK" 1)
-	ROOTP=$(part_name "$DISK" 2)
-	PART_DESC="GPT on $DISK: $EFI (512 MiB ESP, vfat) + $ROOTP (ext4, label VesperOS)"
+	if [ -n "$SWAP_SIZE" ]; then
+		SWAPP=$(part_name "$DISK" 2)
+		ROOTP=$(part_name "$DISK" 3)
+		PART_DESC="GPT on $DISK: $EFI (512 MiB ESP, vfat) + $SWAPP (swap $SWAP_SIZE) + $ROOTP (ext4, label VesperOS)"
+	else
+		ROOTP=$(part_name "$DISK" 2)
+		PART_DESC="GPT on $DISK: $EFI (512 MiB ESP, vfat) + $ROOTP (ext4, label VesperOS)"
+	fi
 	BOOT_DESC="GRUB x86_64-efi (bootloader-id VesperOS, with removable fallback)"
+	WIPE_DESC="ALL DATA ON $DISK WILL BE ERASED."
+	CONFIRM=$DISK
 else
 	EFI=""
-	ROOTP=$(part_name "$DISK" 1)
-	PART_DESC="MBR on $DISK: $ROOTP (ext4, bootable, label VesperOS)"
+	if [ -n "$SWAP_SIZE" ]; then
+		SWAPP=$(part_name "$DISK" 1)
+		ROOTP=$(part_name "$DISK" 2)
+		PART_DESC="MBR on $DISK: $SWAPP (swap $SWAP_SIZE) + $ROOTP (ext4, bootable, label VesperOS)"
+	else
+		ROOTP=$(part_name "$DISK" 1)
+		PART_DESC="MBR on $DISK: $ROOTP (ext4, bootable, label VesperOS)"
+	fi
 	BOOT_DESC="GRUB i386-pc into $DISK MBR"
+	WIPE_DESC="ALL DATA ON $DISK WILL BE ERASED."
+	CONFIRM=$DISK
+fi
+if [ -n "$SWAP_SIZE" ]; then
+	case "$SWAP_SIZE" in
+		[0-9]*[GgMm]) ;;
+		[0-9]*) SWAP_SIZE="${SWAP_SIZE}G" ;;
+		*) die "--swap size looks wrong: $SWAP_SIZE (use e.g. 8G)" ;;
+	esac
+	SWAP_SFD="$(printf '%s' "$SWAP_SIZE" | sed 's/[Gg]$/GiB/; s/[Mm]$/MiB/')"
 fi
 
 cat <<PLAN
@@ -266,7 +384,7 @@ Plan:
   fstab    : UUID-based ext4 root${EFI:+ and vfat /boot/efi}
   Identity : hostname=$HOSTNAME_NEW  tz=$TIMEZONE  user=$USERNAME
   Boot     : $BOOT_DESC
-  ALL DATA ON $DISK WILL BE ERASED.
+  $WIPE_DESC
 PLAN
 
 if [ "$DRY" -eq 1 ]; then
@@ -283,26 +401,64 @@ need_cmd blkid
 
 if [ "$YES" -ne 1 ]; then
 	[ -t 0 ] || die "refusing to wipe $DISK without --yes (stdin is not a terminal)"
-	printf 'Type %s to erase and install: ' "$DISK"
+	if [ "$MODE" = erase ]; then
+		printf 'Type %s to erase and install: ' "$CONFIRM"
+	elif [ "$MODE" = part ]; then
+		printf 'Type %s to format that partition and install: ' "$CONFIRM"
+	else
+		printf 'Type %s to add a partition in its free space and install: ' "$CONFIRM"
+	fi
 	read -r ans
-	[ "$ans" = "$DISK" ] || die "confirmation did not match; aborted"
+	[ "$ans" = "$CONFIRM" ] || die "confirmation did not match; aborted"
 fi
 
 # --- partition ---
+if [ "$MODE" = free ]; then
+	log "adding a partition in the free space of $DISK (existing partitions untouched)"
+	_before=$(lsblk -nrpo NAME "$DISK" | sort)
+	printf '%s,%s,L\n' "$FREE_START" "$FREE_SECTORS" | sfdisk --append --no-reread "$DISK" \
+		|| die "could not add a partition to $DISK"
+	partx -a "$DISK" 2>/dev/null; partx -u "$DISK" 2>/dev/null || partprobe "$DISK" 2>/dev/null || true
+	udevadm settle 2>/dev/null || true
+	sleep 1
+	ROOTP=$(lsblk -nrpo NAME "$DISK" | sort | grep -vxF "$_before" | head -n1)
+	[ -n "$ROOTP" ] || die "the new partition did not appear (reboot the live system and use --root-part)"
+	log "new partition: $ROOTP"
+elif [ "$MODE" = part ]; then
+	log "using existing partition $ROOTP"
+else
 log "partitioning $DISK ($FW)"
 wipefs -a "$DISK" >/dev/null 2>&1 || true
 if [ "$FW" = UEFI ]; then
 	need_cmd mkfs.vfat
-	sfdisk --wipe always "$DISK" <<SF
+	if [ -n "$SWAP_SIZE" ]; then
+		sfdisk --wipe always "$DISK" <<SF
+label: gpt
+,512MiB,U
+,$SWAP_SFD,S
+,,L
+SF
+	else
+		sfdisk --wipe always "$DISK" <<SF
 label: gpt
 ,512MiB,U
 ,,L
 SF
+	fi
 else
-	sfdisk --wipe always "$DISK" <<SF
+	if [ -n "$SWAP_SIZE" ]; then
+		sfdisk --wipe always "$DISK" <<SF
+label: dos
+,$SWAP_SFD,S
+,+,L,*
+SF
+	else
+		sfdisk --wipe always "$DISK" <<SF
 label: dos
 ,+,L,*
 SF
+	fi
+fi
 fi
 
 if command -v partprobe >/dev/null 2>&1; then
@@ -318,8 +474,17 @@ sleep 1
 log "formatting"
 if [ -n "$EFI" ]; then
 	[ -b "$EFI" ] || die "EFI partition $EFI did not appear"
-	mkfs.vfat -F32 -n VESPEREFI "$EFI"
+	if [ "$MODE" = erase ]; then
+		mkfs.vfat -F32 -n VESPEREFI "$EFI"
+	else
+		log "keeping the existing EFI System Partition $EFI (not formatted)"
+	fi
 fi
+if [ -n "$SWAPP" ]; then
+	[ -b "$SWAPP" ] || die "swap partition $SWAPP did not appear"
+	mkswap -L VesperSwap "$SWAPP" >/dev/null
+fi
+wipefs -a "$ROOTP" >/dev/null 2>&1 || true
 mkfs.ext4 -F -L VesperOS "$ROOTP"
 
 umount "$MOUNTPOINT/boot/efi" 2>/dev/null || true
@@ -379,6 +544,9 @@ ROOT_UUID=$(blkid -s UUID -o value "$ROOTP")
 	if [ -n "$EFI" ]; then
 		EFI_UUID=$(blkid -s UUID -o value "$EFI")
 		echo "UUID=$EFI_UUID  /boot/efi  vfat  umask=0077  0  2"
+	fi
+	if [ -n "$SWAPP" ]; then
+		echo "UUID=$(blkid -s UUID -o value "$SWAPP")  none  swap  sw  0  0"
 	fi
 	echo "tmpfs  /tmp  tmpfs  defaults,nosuid,nodev,size=50%  0  0"
 } > "$MOUNTPOINT/etc/fstab"
@@ -440,6 +608,7 @@ set -e
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 KVER="$KVER"
 FW="$FW"
+MODE="$MODE"
 DISK="$DISK"
 USERNAME="$USERNAME"
 HOSTNAME_NEW="$HOSTNAME_NEW"
@@ -454,7 +623,16 @@ fi
 
 # GRUB
 mkdir -p /boot/grub
-if [ "\$FW" = UEFI ]; then
+if [ "\$FW" = UEFI ] && [ "\$MODE" != erase ]; then
+	# Dual boot: a named entry only; keep the other OS's fallback loader
+	# (EFI/BOOT/BOOTX64.EFI) unless there is none.
+	grub-install --target=x86_64-efi --efi-directory=/boot/efi \
+		--bootloader-id=VesperOS --recheck
+	if [ ! -e /boot/efi/EFI/BOOT/BOOTX64.EFI ] && [ ! -e /boot/efi/EFI/Boot/bootx64.efi ]; then
+		grub-install --target=x86_64-efi --efi-directory=/boot/efi \
+			--bootloader-id=VesperOS --recheck --removable || true
+	fi
+elif [ "\$FW" = UEFI ]; then
 	grub-install --target=x86_64-efi --efi-directory=/boot/efi \
 		--bootloader-id=VesperOS --recheck --removable
 	# also a named entry when efibootmgr works
@@ -513,7 +691,7 @@ sync
 
 cat <<DONE
 
-VesperOS $VERSION is installed on $DISK.
+VesperOS $VERSION is installed on $ROOTP ($DISK).
 
 Next:
   1. Remove the live USB/ISO (or change the boot order).

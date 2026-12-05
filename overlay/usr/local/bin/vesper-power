@@ -1,12 +1,32 @@
 #!/bin/sh
 # Small fuzzel power menu for Waybar / Super+Escape
 set -eu
-choice=$(printf 'Lock\nLogout\nReboot\nShutdown\nCancel' | fuzzel --dmenu --prompt 'Power: ' --lines 5) || exit 0
+can_hibernate() {
+	# Only when a swap device is active, the kernel was told where to resume
+	# from (resume= on the command line), and the kernel supports it.
+	grep -qw disk /sys/power/state 2>/dev/null || return 1
+	grep -q 'resume=' /proc/cmdline 2>/dev/null || return 1
+	[ "$(awk 'NR > 1' /proc/swaps 2>/dev/null | wc -l)" -gt 0 ] || return 1
+}
+items='Lock\nSuspend\n'
+if can_hibernate; then items="${items}Hibernate\n"; fi
+if command -v powerprofilesctl >/dev/null 2>&1; then items="${items}Power mode\n"; fi
+items="${items}Logout\nReboot\nShutdown\nCancel"
+choice=$(printf "$items" | fuzzel --dmenu --prompt 'Power: ' --lines 9) || exit 0
 case "$choice" in
 	Lock|lock)
-		if command -v swaylock >/dev/null 2>&1; then
-			swaylock -f
-		fi
+		/usr/local/bin/vesper-lock
+		;;
+	Suspend)
+		loginctl suspend
+		;;
+	Hibernate)
+		loginctl hibernate
+		;;
+	"Power mode")
+		cur=$(powerprofilesctl get 2>/dev/null || echo balanced)
+		p=$(powerprofilesctl list 2>/dev/null | sed -n 's/^[* ] *\([a-z-]*\):$/\1/p' | fuzzel --dmenu --prompt "Power mode ($cur): " --lines 3) || exit 0
+		[ -n "$p" ] && powerprofilesctl set "$p" && notify-send -a VesperOS "Power mode" "$p" 2>/dev/null || true
 		;;
 	Logout|logout)
 		command -v hyprctl >/dev/null 2>&1 && hyprctl dispatch exit

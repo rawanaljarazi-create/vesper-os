@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Install VesperOS
+Comment=Install to a disk, or alongside Windows (dual boot)
+Exec=vesper-gui install
+Icon=system-software-install
+Terminal=false
+Type=Application
+Categories=System;
+StartupNotify=true

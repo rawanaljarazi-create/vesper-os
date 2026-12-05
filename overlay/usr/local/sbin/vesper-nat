@@ -1,0 +1,130 @@
+#!/bin/sh
+# vesper-nat — internet for "--net private" machines (VesperOS 4.0).
+#   vesper-nat attach <name> <pid>   give the netns of <pid> a veth on the
+#                                    vesper0 bridge (10.77.0.0/24) + masquerade
+#   vesper-nat detach <name>         forget the address; drop the rules when
+#                                    no private machine is left
+#   vesper-nat status
+# The guest still cannot see host services or the LAN directly: it only gets
+# NAT'd outbound access. Forwarding is limited to vesper0 by an nftables
+# table (inet vesper_nat); nothing else on the host is routed.
+set -u
+BR=vesper0
+NET=10.77.0
+STATE=/run/vesper-nat
+TABLE=vesper_nat
+
+die() { printf 'vesper-nat: %s\n' "$*" >&2; exit 1; }
+[ "$(id -u)" -eq 0 ] || die "run as root"
+command -v ip >/dev/null 2>&1 || die "ip (iproute2) not found"
+mkdir -p "$STATE"
+
+hostif() { printf 'vz-%.12s' "$1"; }
+
+ensure_bridge() {
+	modprobe -q veth 2>/dev/null || true
+	modprobe -q bridge 2>/dev/null || true
+	if ! ip link show "$BR" >/dev/null 2>&1; then
+		ip link add "$BR" type bridge || return 1
+		ip addr add "$NET.1/24" dev "$BR" || return 1
+	fi
+	ip link set "$BR" up
+}
+
+ensure_rules() {
+	command -v nft >/dev/null 2>&1 || { echo "vesper-nat: nft not found; private network stays offline" >&2; return 1; }
+	if [ ! -f "$STATE/ip_forward.orig" ]; then
+		cat /proc/sys/net/ipv4/ip_forward > "$STATE/ip_forward.orig" 2>/dev/null || echo 0 > "$STATE/ip_forward.orig"
+	fi
+	nft list table inet "$TABLE" >/dev/null 2>&1 && return 0
+	nft -f - <<NFT || return 1
+table inet $TABLE {
+	chain forward {
+		type filter hook forward priority 0; policy drop;
+		iifname "$BR" oifname != "$BR" accept
+		oifname "$BR" ct state established,related accept
+	}
+	chain postrouting {
+		type nat hook postrouting priority 100;
+		ip saddr $NET.0/24 oifname != "$BR" masquerade
+	}
+}
+NFT
+	echo 1 > /proc/sys/net/ipv4/ip_forward
+}
+
+drop_rules_if_idle() {
+	for _f in "$STATE"/ip.*; do
+		[ -f "$_f" ] || continue
+		_n=$(cat "$_f")
+		ip link show "$(hostif "$_n")" >/dev/null 2>&1 && return 0
+		rm -f "$_f"
+	done
+	nft delete table inet "$TABLE" 2>/dev/null || true
+	if [ -f "$STATE/ip_forward.orig" ]; then
+		cat "$STATE/ip_forward.orig" > /proc/sys/net/ipv4/ip_forward 2>/dev/null || true
+		rm -f "$STATE/ip_forward.orig"
+	fi
+	ip link del "$BR" 2>/dev/null || true
+}
+
+alloc_ip() {
+	_i=2
+	while [ "$_i" -le 254 ]; do
+		_f="$STATE/ip.$_i"
+		if [ -f "$_f" ]; then
+			_n=$(cat "$_f")
+			if [ "$_n" = "$1" ] || ! ip link show "$(hostif "$_n")" >/dev/null 2>&1; then
+				echo "$1" > "$_f"; echo "$_i"; return 0
+			fi
+		else
+			echo "$1" > "$_f"; echo "$_i"; return 0
+		fi
+		_i=$((_i + 1))
+	done
+	return 1
+}
+
+cmd_attach() {
+	name=$1 pid=$2
+	[ -d "/proc/$pid" ] || die "no such process: $pid"
+	command -v nsenter >/dev/null 2>&1 || die "nsenter not found"
+	ensure_bridge || die "could not create bridge $BR"
+	ensure_rules || die "could not install NAT rules"
+	hv=$(hostif "$name")
+	tmp="vt$$"
+	ip link del "$hv" 2>/dev/null || true
+	n=$(alloc_ip "$name") || die "no free address in $NET.0/24"
+	ip link add "$hv" type veth peer name "$tmp" || die "veth create failed"
+	if ! ip link set "$tmp" netns "$pid"; then
+		ip link del "$hv" 2>/dev/null; die "could not move veth into the machine"
+	fi
+	ip link set "$hv" master "$BR" up
+	nsenter -t "$pid" -n sh -c "
+		ip link set lo up 2>/dev/null
+		ip link set '$tmp' name host0 &&
+		ip addr add '$NET.$n/24' dev host0 &&
+		ip link set host0 up &&
+		ip route replace default via '$NET.1'
+	" || { ip link del "$hv" 2>/dev/null; die "could not configure host0 inside the machine"; }
+	echo "vesper-nat: $name -> $NET.$n (host0, via $BR, NAT)"
+}
+
+cmd_detach() {
+	name=$1
+	ip link del "$(hostif "$name")" 2>/dev/null || true
+	for _f in "$STATE"/ip.*; do
+		[ -f "$_f" ] && [ "$(cat "$_f")" = "$name" ] && rm -f "$_f"
+	done
+	drop_rules_if_idle
+}
+
+case "${1:-}" in
+	attach) [ $# -eq 3 ] || die "usage: vesper-nat attach <name> <pid>"; cmd_attach "$2" "$3" ;;
+	detach) [ $# -eq 2 ] || die "usage: vesper-nat detach <name>"; cmd_detach "$2" ;;
+	status)
+		ip -br addr show "$BR" 2>/dev/null || echo "$BR: down"
+		for _f in "$STATE"/ip.*; do [ -f "$_f" ] && printf '%s  %s.%s\n' "$(cat "$_f")" "$NET" "${_f##*.}"; done
+		nft list table inet "$TABLE" >/dev/null 2>&1 && echo "nat: on" || echo "nat: off" ;;
+	*) die "usage: vesper-nat attach <name> <pid> | detach <name> | status" ;;
+esac

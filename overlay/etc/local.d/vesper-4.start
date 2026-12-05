@@ -1,0 +1,14 @@
+#!/bin/sh
+# VesperOS 4.0 first boot after an update (idempotent).
+# The updater that installed 4.0 is the older script, so it cannot run the
+# 4.0 migrations itself; this hook does it on the next boot.
+if command -v rc-update >/dev/null 2>&1; then
+	for _s in bluetooth vesper-power-profiles; do
+		[ -x /etc/init.d/$_s ] && rc-update add $_s default >/dev/null 2>&1 || true
+	done
+fi
+if [ -x /etc/init.d/vesper-power-profiles ] && ! rc-service vesper-power-profiles status >/dev/null 2>&1; then
+	rc-service vesper-power-profiles start >/dev/null 2>&1 || true
+fi
+[ -x /usr/local/sbin/vesper-look-migrate ] && /usr/local/sbin/vesper-look-migrate >/dev/null 2>&1 || true
+exit 0

@@ -18,6 +18,10 @@ start() {
 		ebegin "Applying live-ISO greetd autologin"
 		cp /usr/share/vesper/greetd-live.toml /etc/greetd/config.toml
 		eend $?
+		# Live only: show "Install VesperOS" in the launcher.
+		if [ -f /usr/share/vesper/vesper-installer.desktop ]; then
+			cp /usr/share/vesper/vesper-installer.desktop /usr/share/applications/vesper-installer.desktop 2>/dev/null || true
+		fi
 		return 0
 	fi
 	return 0

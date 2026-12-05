@@ -1,0 +1,41 @@
+#!/bin/sh
+# vesper-update-notify — light background check for a newer VesperOS on the
+# current update channel (stable or beta). One GitHub API call shortly after
+# login, then every 6 hours. Notifies once per new version. Never installs.
+# Turn off: touch ~/.config/vesper/no-update-notify
+set -u
+cfg="${XDG_CONFIG_HOME:-$HOME/.config}/vesper"
+seen="$cfg/update-notified"
+[ -e "$cfg/no-update-notify" ] && exit 0
+# Live ISO: nothing to update.
+if [ -e /run/vesper-live ] || [ -d /media/vesper-iso/live ]; then exit 0; fi
+command -v vesper-update >/dev/null 2>&1 || exit 0
+# One instance per user.
+lock="${XDG_RUNTIME_DIR:-/tmp}/vesper-update-notify.pid"
+if [ -r "$lock" ] && kill -0 "$(cat "$lock" 2>/dev/null)" 2>/dev/null; then exit 0; fi
+echo $$ > "$lock"
+
+check_once() {
+	_out=$(vesper-update --check 2>/dev/null) || return 0
+	printf '%s\n' "$_out" | grep -q '^Status *: update available' || return 0
+	_new=$(printf '%s\n' "$_out" | awk -F': *' '/^Latest/ { split($2, a, " "); print a[1]; exit }')
+	_ch=$(printf '%s\n' "$_out" | awk -F': *' '/^Channel/ { print $2; exit }')
+	[ -n "$_new" ] || return 0
+	if [ -f "$seen" ] && [ "$(cat "$seen" 2>/dev/null)" = "$_new" ]; then return 0; fi
+	mkdir -p "$cfg"; printf '%s\n' "$_new" > "$seen"
+	if command -v notify-send >/dev/null 2>&1; then
+		_act=$(notify-send -a "VesperOS" -i system-software-update -t 0 \
+			-A "update=Update now" -A "later=Later" \
+			"VesperOS $_new is available" \
+			"A new ${_ch:-stable} release is ready. Update with:  doas vesper-update" 2>/dev/null || true)
+		if [ "$_act" = update ]; then
+			foot --hold -e doas vesper-update >/dev/null 2>&1 &
+		fi
+	fi
+}
+
+sleep "${VESPER_UPDATE_NOTIFY_DELAY:-180}"
+while :; do
+	check_once
+	sleep 21600
+done

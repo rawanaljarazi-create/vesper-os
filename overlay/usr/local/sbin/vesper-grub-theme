@@ -12,7 +12,7 @@ if [ -z "$VER" ] && [ -f /etc/os-release ]; then
 	. /etc/os-release
 	VER=${VERSION_ID:-}
 fi
-VER=${VER:-4.0.0-beta8}
+VER=${VER:-4.0.0}
 
 is_live_system() {
 	[ -e /run/vesper-live ] || [ -d /media/vesper-iso/live ] || [ -d /.live ]
@@ -68,6 +68,10 @@ write_cfg() {
 	if [ -f /boot/intel-ucode.img ]; then
 		_ucode="${_ucode}/boot/intel-ucode.img "
 	fi
+	# Hibernate: resume from the swap partition listed in /etc/fstab.
+	_resume=""
+	_sw=$(awk '$3=="swap" && $1 ~ /^UUID=/ { print $1; exit }' /etc/fstab 2>/dev/null)
+	[ -n "$_sw" ] && _resume=" resume=$_sw"
 	# Installed menu: gfxterm + evening theme, text-color fallback.
 	# loglevel=3 quiet boot; timeout stays 4. Root UUID is preserved.
 	cat > /boot/grub/grub.cfg <<GCFG
@@ -104,7 +108,7 @@ fi
 set menu_color_normal=light-cyan/black
 set menu_color_highlight=black/light-cyan
 menuentry "VesperOS $_ver" {
-	linux /boot/vmlinuz-lts root=UUID=$_uuid rw quiet loglevel=3 rootfstype=ext4
+	linux /boot/vmlinuz-lts root=UUID=$_uuid rw quiet loglevel=3 rootfstype=ext4${_resume}
 	initrd ${_ucode}/boot/initramfs-lts
 }
 menuentry "VesperOS $_ver (verbose)" {
@@ -115,6 +119,22 @@ menuentry "VesperOS $_ver (safe graphics)" {
 	linux /boot/vmlinuz-lts root=UUID=$_uuid rw quiet loglevel=3 rootfstype=ext4 vesper.safe=1
 	initrd ${_ucode}/boot/initramfs-lts
 }
+# Dual boot: offer Windows when its boot manager is on an EFI partition.
+if [ "\$grub_platform" = "efi" ]; then
+	insmod fat
+	insmod chain
+	if search --no-floppy --file --set=winesp /EFI/Microsoft/Boot/bootmgfw.efi ; then
+		menuentry "Windows Boot Manager" {
+			insmod fat
+			insmod chain
+			search --no-floppy --file --set=root /EFI/Microsoft/Boot/bootmgfw.efi
+			chainloader /EFI/Microsoft/Boot/bootmgfw.efi
+		}
+	fi
+	menuentry "UEFI firmware settings" {
+		fwsetup
+	}
+fi
 GCFG
 }
 

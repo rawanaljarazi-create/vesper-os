@@ -1,0 +1,17 @@
+#!/sbin/openrc-run
+# VesperOS: power-profiles-daemon under OpenRC (balanced / power-saver /
+# performance). Started at boot so the last chosen mode is restored.
+description="Power profiles (power-profiles-daemon)"
+command=/usr/libexec/power-profiles-daemon
+command_background=true
+pidfile="/run/${RC_SVCNAME}.pid"
+
+depend() {
+	need dbus
+	after udev elogind
+}
+
+start_pre() {
+	[ -x "$command" ] || { eerror "power-profiles-daemon is not installed"; return 1; }
+	mkdir -p /var/lib/power-profiles-daemon
+}
