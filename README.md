@@ -1,93 +1,277 @@
-# VesperOS beta
+<p align="center">
+  <img src="assets/vesperos-logo.jpg" alt="VesperOS logo" width="160" />
+</p>
 
-WARNING: If you have made a hotswap container, make sure to always hit the hotswap checkbox THEN start, OR click Enter (Hotswap).
+# VesperOS
 
-This repository is the **beta channel** for VesperOS.
+A custom **Alpine Linux** live (and installable) system with a clean, minimal
+**Hyprland** (Wayland) desktop. Built as a hybrid BIOS+UEFI x86_64 ISO.
 
-On an installed VesperOS system, `vesper-update` follows this repo when the
-update channel is set to `beta`:
+- Base: Alpine Linux 3.24 (`linux-lts` 6.18)
+- Desktop: Hyprland, Waybar, foot, fuzzel
+- Apps: Firefox, PCManFM, PipeWire, NetworkManager (`nmtui` / `nmcli`), BlueZ,
+  Settings, System Update, and an App Store (Alpine apk + Flatpak/Flathub)
+- Look: dark slate / cool gray / ice blue (no anime wallpapers or Hyprland splash); evening GRUB boot screen and ASCII logo
+- Default user: `vesper` / `vesper` (root is also `vesper`)
+- Hostname: `vesper` — timezone defaults to **Asia/Amman** (configurable during install)
+- Hardware support: `amdgpu` + Mesa, AMD microcode (`/boot/amd-ucode.img`), and Realtek Wi-Fi/BT firmware included out of the box
+- Current release: **[VesperOS 4.0.0](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v4.0.0)** (hybrid BIOS+UEFI x86_64 ISO, ~680 MiB). The previous stable release, [3.0.6](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.6), remains available.
 
-```bash
-vesper-update --channel            # show the current channel
-doas vesper-update --channel beta  # or: vesper-ctl channel beta
-doas vesper-update                 # install the latest beta release
+## System requirements
+
+| | Minimum | Recommended |
+|---|---|---|
+| **CPU** | 64-bit x86_64 dual-core | 64-bit x86_64 quad-core |
+| **RAM** | 2 GB (live ISO + basic desktop) | 4 GB+ (smooth browsing with Firefox) |
+| **Storage** | 4 GB free (for disk install) | 8 GB+ SSD/NVMe |
+| **Graphics** | Any UEFI/BIOS framebuffer (via GRUB safe graphics) | OpenGL ES 3.0+ / Vulkan GPU with Mesa DRM (AMD/Intel) |
+| **Boot** | Legacy BIOS or UEFI (64-bit) | UEFI (64-bit) |
+
+## Screenshots
+
+### Desktop (Hyprland + Waybar)
+![VesperOS Desktop](releases/screenshots/vesperos-1.0.1-desktop.png)
+
+### App Launcher (fuzzel)
+![VesperOS App Launcher](releases/screenshots/vesperos-1.0.1-fuzzel.png)
+
+### Boot Menu (GRUB 2.12)
+![VesperOS GRUB Boot Menu](releases/screenshots/vesperos-2.0.4-grub.png)
+
+## Flash the ISO to a USB stick
+
+Download **[VesperOS 4.0.0](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v4.0.0)**
+(`vesperos-4.0.0-x86_64.iso`, ~680 MiB) and its SHA256 checksum. SHA256:
+
+```
+4735a13b7c9d15ea6ab661df6b01e6b544070e97773a31b0266680b4752464e4  vesperos-4.0.0-x86_64.iso
 ```
 
-**Stable** releases are published only at
-[rawanaljarazi-create/vesper-os](https://github.com/rawanaljarazi-create/vesper-os).
-Builds here may be unfinished or buggy. Switching back to stable does not
-downgrade; the installed version stays until a stable release catches up:
+Verify with `sha256sum -c vesperos-4.0.0-x86_64.iso.sha256`. This image is the
+same build as beta 4.0.5 (`VESPER_BUILD=7dccdf3a1fb9`). Newer builds appear under
+[Releases](https://github.com/rawanaljarazi-create/vesper-os/releases).
+The previous stable ISO, [3.0.6](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.6), remains available.
+
+A beta channel with more frequent builds is published at
+[rawanaljarazi-create/vesper-os-beta](https://github.com/rawanaljarazi-create/vesper-os-beta).
+Switch with `doas vesper-update --channel beta` (this does not downgrade).
+The ISO boots on firmware with Secure Boot disabled; it does not ship a
+signed shim, so firmware Secure Boot must be turned off (or use legacy BIOS).
+
+**Supported USB flashers (Windows, macOS, Linux):**
+- **Rufus** (Windows — choose **DD Image mode** if prompted)
+- **Balena Etcher**
+- **Raspberry Pi Imager**
+- **Ventoy** (copy the ISO onto a Ventoy USB and boot from its menu; BIOS and UEFI are both supported)
+- **dd** (Linux/macOS — replace `sdX` with your USB device; this erases that disk):
 
 ```bash
+sudo dd if=vesperos-x86_64.iso of=/dev/sdX bs=4M status=progress conv=fsync
+```
+
+## Try it in a VM (VirtualBox, VMware, QEMU)
+
+- **VirtualBox / VMware:** Create a 64-bit Linux VM (2+ GB RAM, 2+ vCPUs), attach
+  `vesperos-x86_64.iso` as the optical drive, and boot. Enable 3D acceleration
+  if available, or choose **safe graphics** in the GRUB menu.
+- **QEMU:**
+
+```bash
+qemu-system-x86_64 -m 2048 -smp 2 -cdrom vesperos-x86_64.iso -boot d -vga virtio
+```
+
+Add `-enable-kvm` on Linux hosts with `/dev/kvm` for near-native speed. For a
+serial-only smoke test:
+
+```bash
+./scripts/make-iso.sh test
+# or:
+python3 scripts/qemu-boot-test.py releases/vesperos-x86_64.iso
+```
+
+## Build from source
+
+Rebuild the ISO from this tree with `./scripts/make-iso.sh` (requires `xorriso`,
+`squashfs-tools`, `grub-pc-bin`, `grub-efi-amd64-bin`, `mtools`, `cpio`, `zstd`).
+`SKIP_TEST=1` skips the QEMU check. Work files live in `stage/` (safe to delete).
+
+## Login and desktop
+
+| Account | Password |
+|---------|----------|
+| `vesper` | `vesper` |
+| `root`   | `vesper` |
+
+Change both after you install to disk (`passwd` and `doas passwd`).
+
+On the live ISO, greetd autologins `vesper` into Hyprland when a GPU is
+present. On an installed system you get a graphical login screen (same
+evening theme). On a headless/serial console (or a VM without a DRM device),
+you get a text login instead — start the desktop with
+`vesper-ctl desktop start` or `vesper-ctl desktop safe` (software rendering).
+The GRUB entry **safe graphics** forces that path (`vesper.safe=1`).
+
+Settings, System Update, and App Store are in the app launcher. New installs
+also get a **settings** button on the waybar. Super+comma opens Settings.
+
+### Keybindings
+
+| Key | Action |
+|-----|--------|
+| Super+Enter / Super+T | Terminal (foot) |
+| Super+Space / Super+D | Launcher (fuzzel) |
+| Super+E | Files (PCManFM) |
+| Super+W | Firefox |
+| Super+comma | Settings |
+| Super+L | Lock (swaylock) |
+| Super+Escape | Power menu |
+| Super+Q | Close window |
+| Super+F | Fullscreen |
+| Super+1–9 | Workspaces |
+
+### Clickable Waybar
+
+- **Vesper** — opens the fuzzel launcher
+- **Workspaces / window title** — click to switch
+- **Clock** — `vesper-ctl info`
+- **Wi-Fi** — opens `nmtui` in a terminal
+- **Volume** — click opens pavucontrol; right-click mutes; scroll changes volume (wpctl)
+- **Battery** — capacity / charging
+- **settings** — VesperOS settings (new installs; existing user configs are left alone)
+- **power** — lock / logout / reboot / shutdown (fuzzel)
+
+`vesper-ctl wifi` also opens `nmtui`. `vesper-ctl wifi list` uses `nmcli`.
+
+## Containers
+
+VesperOS can run other systems in containers (systemd-nspawn style) without
+switching the host to systemd. The host stays on BusyBox init and OpenRC.
+Machines are stored in `/var/lib/machines`. The host network is shared, and
+guests follow the host DNS and timezone (`resolv.conf` and `localtime`).
+
+```bash
+vesper-ctl container create mybox alpine    # also: debian, ubuntu, arch, fedora
+vesper-ctl container list
+vesper-ctl container start mybox            # boot the guest's own init
+vesper-ctl container shell mybox            # root; add --user to match the host uid
+vesper-ctl container run mybox firefox      # GUI app as the host user, on Hyprland
+vesper-ctl container stop mybox
+vesper-ctl container remove mybox           # asks for confirmation
+```
+
+`create` bootstraps Alpine with `apk --root`, Debian/Ubuntu with `debootstrap`,
+and Arch/Fedora from official rootfs / container images. `start` runs the
+guest init (`/sbin/init` or systemd inside the machine). Guest console output
+is logged to `/var/log/vesper/containers/<name>.log`. `list` is readable
+without a password and shows `running`, `in use` (a one-off shell on a stopped
+machine), or `stopped`. `run` starts the app as a non-root guest user whose
+uid matches the host user (created on first run if needed, and added to
+`video`/`audio`/`render` when those groups exist). It bind-mounts the
+Wayland socket, `XDG_RUNTIME_DIR`, PipeWire/Pulse sockets, `/dev/dri`, and
+`/tmp/.X11-unix` so apps appear on the desktop with sound. `shell` is root
+by default; pass `--user` to enter as that guest user. Container commands
+are passwordless for `wheel` (`permit nopass` on `vesper-container` and
+`vesper-nspawn`); other `doas` commands cache the password for a few minutes
+(`persist`).
+
+Some official images (notably Fedora Container-Base) ship without systemd or
+`/sbin/init`. In that case `start` keeps the machine up in **minimal mode**
+(a small keep-alive as PID 1) and prints `no init in image; running in
+minimal mode`. `list` still shows `running`, and `shell`, `run`, and `stop`
+work. To enable a full guest boot on Fedora, install systemd from inside the
+machine (`dnf install systemd`) and `start` again. A systemd guest gets a
+private `/dev`, a read-only `/sys` and `/proc/sys`, and its own cgroup
+namespace so it cannot take over host ttys, DRM, or OpenRC.
+
+**Limits:** systemd can run *inside* a guest (cgroup2 is mounted and
+`container=vesper-nspawn` is set) even though the host does not use systemd.
+Some guest units that expect host udev, logind, or a full systemd machine
+manager may still fail. There is no host `machinectl` integration. Graphical
+apps need a logged-in Hyprland session, and the compositor may only accept
+connections from the same user id (a `vesper` user is created in new machines).
+
+The low-level runtime is `vesper-nspawn` (common flags: `-D`, `-b`/`--boot`,
+`--bind`, `--bind-ro`, `-M`, `-u`, `-E`, `--private-network`).
+
+## Install to disk
+
+From the live session:
+
+```bash
+vesper-ctl install
+```
+
+`vesper-ctl install` asks for your password through `doas` automatically.
+You can also run the installer directly with `doas vesper-install`.
+
+This is a **real VesperOS installer** (not `setup-alpine`). It:
+
+1. Detects UEFI vs BIOS
+2. Lets you pick a target disk, then asks you to type that device path to confirm
+3. Partitions (UEFI: EFI + ext4 root; BIOS: bootable MBR ext4 root)
+4. Copies this VesperOS system onto the disk (desktop, firmware, configs, accounts)
+5. Writes `/etc/fstab`, hostname, and timezone
+6. Builds an initramfs and installs GRUB so the disk boots on its own
+
+Preview without writing: `vesper-ctl install --dry-run` or
+`doas vesper-install --disk /dev/sda --dry-run`.
+
+**The chosen disk is erased.** Use a spare drive or virtual disk, not the live USB.
+
+## Updating
+
+On an installed VesperOS system, update in place to 3.0.6 (or later) without
+erasing the disk. User files, accounts, network settings, and the disk layout
+are preserved (including BIOS installs — an update does not convert to UEFI).
+
+```bash
+vesper-update --check
+doas vesper-update
+```
+
+Then reboot. Or open **System Update** from the launcher (`vesper-gui update`).
+To fix lock-screen password checks and a broken Flatpak/Flathub repo without a
+full update: `doas vesper-update --repair` (or `doas vesper-flatpak-fix`).
+
+The updater has a **stable** and a **beta** channel (default: stable), stored in
+`/etc/vesper/update-channel`. Stable tracks the latest release of
+[rawanaljarazi-create/vesper-os](https://github.com/rawanaljarazi-create/vesper-os).
+Beta tracks the latest release of the dedicated repo
+[rawanaljarazi-create/vesper-os-beta](https://github.com/rawanaljarazi-create/vesper-os-beta).
+Pre-release builds such as 4.0.0 are published only to the beta repo so
+stable users are not updated.
+
+```bash
+vesper-update --channel            # show current channel
+vesper-ctl channel                 # same
+doas vesper-update --channel beta  # or: vesper-ctl channel beta
 doas vesper-update --channel stable
 ```
 
-Beta ISOs are GitHub releases on this repository (regular releases, not
-GitHub prereleases, so `vesper-update` can see them at `/releases/latest`).
-See [Releases](https://github.com/rawanaljarazi-create/vesper-os-beta/releases).
+Switching from beta back to stable does not downgrade. The installed version
+stays until a stable release catches up, unless you pass `--force`.
 
-## Current release
-
-**[VesperOS 4.0.5](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.5)**
-(`vesperos-4.0.5-x86_64.iso`, ~680 MiB). Published on this beta channel first.
-The same build is also the stable **[4.0.0](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v4.0.0)** release (`VESPER_BUILD=7dccdf3a1fb9`).
+## Layout
 
 ```
-e4b6ab6a44e5c8d82a186c48db0aae63bb563b67dc50dbcfb1971f8ad0382c51  vesperos-4.0.5-x86_64.iso
-```
-
-Beta testers on any 4.0 preview/beta (or on 3.0.6 with the beta channel):
-
-```bash
-doas vesper-update --channel beta
-doas vesper-update
-# reboot; switch back later with: doas vesper-update --channel stable
+overlay/     files copied into the live rootfs (branding, configs, tools)
+scripts/     make-iso.sh, wallpaper generator, live initramfs, QEMU test
+releases/    finished ISO + SHA256
+stage/       temporary rootfs / squashfs (safe to delete after a build)
 ```
 
 ## Changelog
 
-**[4.0.5](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.5)** — `vesper-update` no longer treats a 4.0.x install as a downgrade of stable 3.0.6 (or of stable 4.0.0 when it is the same build). Beta ISOs now ship with the beta channel set; installs without a channel file that are on 4.0.1–4.0.5 or a pre-release follow beta. The updater picks the highest version on the channel, not only GitHub's "latest" flag. `VESPER_BUILD` in `/etc/os-release` marks the stable 4.0.0 and beta 4.0.5 images as the same build, so that is not an upgrade or a downgrade.
+**[3.0.6](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.6)** — `vesper-update` gains a stable/beta channel (`/etc/vesper/update-channel`, default stable). Beta follows [vesper-os-beta](https://github.com/rawanaljarazi-create/vesper-os-beta); switching back to stable does not downgrade. `vesper-ctl channel` and the update GUI can switch channels.
 
-**[4.0.4](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.4)** — Pre-4.0 user configs are now migrated automatically on `vesper-update` and first boot (not just when a file still matches an old default hash). A leftover Hyprland config that started `mako` or `swaybg`, or that lacked the 4.0 binds such as Super+N for the notification center, is backed up as `*.pre-4.0.bak` and replaced with the 4.0 default. The same backup-and-replace applies to pre-4.0 Waybar, Fuzzel, Foot, wob, and Mako configs. Configs already on 4.0 are left alone. `vesper-desktop-start` also stops `mako`/`dunst` before starting swaync so Super+N works after the first login.
+**[3.0.5](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.5)** — `container run` starts GUI apps as a non-root guest user matching the host uid, and allows nested user namespaces so Firefox/Chromium sandboxes work. `shell` stays root; pass `--user` to enter as that account. The 3.0.4 host-isolation guarantees are unchanged.
 
-**[4.0.3](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.3)** — A leftover `exec-once = swaybg ...` line in a user's Hyprland config (from an older release) could start after login and cover the wallpaper saved in Settings. On update and first boot, that line is replaced with `exec-once = /usr/local/bin/vesper-wallpaper` (or dropped if that command is already present). The saved wallpaper is also re-applied a couple of seconds into the session.
+**[3.0.4](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.4)** — Isolate systemd guests from the host: private `/dev` (console is a pty, not the host console), read-only `/sys` and `/proc/sys`, a delegated cgroup namespace, `container=vesper-nspawn` on PID 1, and runtime masks for udev, logind, getty, and networkd. Guest reboot/poweroff cannot take down the host.
 
-**[4.0.2](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.2)** — The wallpaper picked in Settings → Appearance is saved to `~/.config/vesper/wallpaper` and applied by `vesper-wallpaper` at every login (including after a hotswap restore). Previously, Settings could apply the image live via swaybg without writing that file (for example when `/usr/local/bin` was not on PATH), so a reboot fell back to the default Dusk wallpaper. Updates and look-migrate do not overwrite a saved choice.
+**[3.0.3](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.3)** — When a container image has no init (Fedora Container-Base, and similar Debian/Ubuntu/Arch images), `start` uses a minimal keep-alive as PID 1 so the machine stays `running` and `shell` / `run` / `stop` work.
 
-**[4.0.1](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.1)** — After leaving a hotswap container, the host session is fully torn down and started fresh (leftover PipeWire/waybar/OSD processes and stale `/run/user` sockets were surviving `greetd` stop/start and exhausting fds, so the full Waybar crashed into the backup bar). `vesper-waybar` also raises its nofile limit and retries the full config a few times before `config-min`. The volume/brightness OSD now stays visible: wob is started with the session (`setsid`, so it is not killed when the key-bind script exits), restarted if it is bound to a stale Wayland display, and given Hyprland layer rules so it sits above windows.
+**[3.0.2](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.2)** — `container create … fedora` unpacks official Fedora OCI images (`index.json` and layer blobs). A failed create removes the partial machine dir.
 
+**[3.0.1](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.1)** — `container list` reports the correct state without a password prompt. Container commands are passwordless for `wheel`; other `doas` commands use `persist`. A one-off shell on a stopped machine shows `in use`.
 
-> **Hotswap status (TTY):** Ubuntu works on hardware. Fedora and Debian TTY login are fixed since 4.0.0-beta8. Desktop-mode hotswap is still deferred. If you get stuck, press Ctrl+Alt+F2 and run `doas vesper-ctl container stop <name>`.
-
-**[4.0.0](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0)** — VesperOS 4.0 final. Everything from the 4.0 previews and betas (container shortcuts, snapshots and clones, more distros, the Containers window, rollback, TTY hotswap), plus:
-- **New look.** A floating, frosted Waybar; softer, quicker Hyprland animations (ease-out, no bounce); rounded corners and soft shadows; a refreshed launcher; four new abstract wallpapers (Dusk, Aurora, Contours, Glass; pick one in Settings → Appearance); a new lock screen (blurred wallpaper, clean ring).
-- **Notification center** (SwayNotificationCenter): Super+N or the dot on the bar. Do not disturb, clear all, and quick toggles (night light, Bluetooth, power mode, lock).
-- **On-screen volume and brightness bar** for the media and brightness keys.
-- **Night light**: Super+Shift+N, the "night" button on the bar, or the notification center. Remembered across logins.
-- **Bluetooth audio**: PipeWire Bluetooth support is installed and the bluetooth service is on. Super+B (or the "bt" item on the bar) scans, pairs, connects, and disconnects. Headphones switch over automatically.
-- **Suspend and hibernate**: Suspend in the power menu (Super+Escape). The lid and sleep key are handled by elogind, and the screen locks before sleeping. Idle: lock after 10 minutes, screen off after 11. Hibernate appears only when a swap partition is active and the system boots with `resume=` (the installer's new `--swap` option sets this up; see below).
-- **Battery**: power-profiles-daemon under OpenRC (power saver / balanced / performance from the bar, the power menu, or the notification center), plus gentler disk writeback.
-- **Update notifications**: shortly after login, then every 6 hours, VesperOS checks the current channel (stable or beta) and shows a notification once per new version. Nothing is installed automatically. Turn it off with `touch ~/.config/vesper/no-update-notify`.
-- **Installer**: a graphical front end (`vesper-install --gui`, "Install VesperOS" on the live desktop) plus dual boot on UEFI: `--alongside` adds a partition in the free space next to Windows, `--root-part` installs into a partition you pick, and the existing EFI partition and Windows Boot Manager are kept (Windows shows up in the boot menu). `--swap 8G` adds a swap partition on whole-disk installs. The terminal still shows the full plan and asks you to type the target before anything is written.
-- **Containers**: `--net private` machines now get outbound internet through NAT (vesper0 bridge, nftables) when started, and still cannot reach host services. `vesper-ctl container net <name> shared|private` changes it later; `snapshot-delete <name> <snap>` removes a snapshot. The Containers window has a Private net toggle, Snapshots, and Delete snapshot. NixOS machines use a pinned, checksummed NixOS 26.05 image (with fallback).
-- Existing users: configs you never edited (Hyprland, Waybar, launcher) switch to the 4.0 look on the first boot after updating; anything you changed is left alone. To adopt the new look anyway: `vesper-look-migrate --reset` (your old files are kept as `*.pre-4.0`).
-
-Not in 4.0.0 (deferred): disk encryption in the installer, desktop environments inside containers, and desktop-mode hotswap (GPU/seat passthrough).
-
-**[4.0.0-beta8](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-beta8)** — TTY hotswap login for Fedora and Debian: existing machines are repaired on hotswap start (idempotent). Fedora container images only ship `util-linux-core`/`agetty`, so getty hung after the username; beta8 installs `util-linux` (or `util-linux-login` when that package exists), relaxes `pam_loginuid`, and allows root on `tty1` in `/etc/securetty`. Debian minbase already has `systemd-sysv`/`login`, but `getty@tty1` is conditioned on `/dev/tty0` (now bound with the console) and often lacks `dbus` and `libpam-systemd` (installed on create and on hotswap start). `console-getty` is enabled and the default target is set to `multi-user`. Host nspawn stdin is `/dev/null` (the VT is bound as the guest console).
-
-**[4.0.0-beta7](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-beta7)** — After the Containers GUI confirm dialog, hotswap start now honors `--yes` (`start <name> --yes` was previously ignored) and is launched in a new session so stopping greetd cannot kill it.
-
-**[4.0.0-beta6](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-beta6)** — TTY hotswap: `create --hotswap` or `hotswap on` makes `start` stop the host Hyprland session, switch to a free VT, and boot the container's own init as a TTY login (vesper-nspawn, OpenRC on the host unchanged). When the container exits or fails to boot, the host session is restored. Escape: Ctrl+Alt+F2, then `doas vesper-ctl container stop <name>`. Existing machines default to off. The Containers GUI has a Hotswap toggle and an Enter (hotswap) action with a confirm dialog. Desktop-mode hotswap is deferred to 4.0 final.
-
-**[4.0.0-beta5](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-beta5)** — Rollback: `vesper-update --list-versions` lists releases on stable and beta; `doas vesper-update --rollback [version]` reapplies that release (previous release if omitted), verifies SHA256, does not touch `/home`, user configs, containers, or the update channel, and deletes the download afterward. Settings has a Roll back button with a version text box. Rolling back below 3.0.0 warns that 2.x has no rollback or beta channel and that container tools will not work there, then asks for confirmation.
-
-**[4.0.0-beta4](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-beta4)** — Removing a container (`vesper-ctl container remove` / delete, and the Containers GUI) also deletes that machine's fuzzel/desktop shortcuts (`vesper-<name>-*.desktop`). Orphan shortcuts for machines no longer in `/var/lib/machines` are pruned on `container list`, when the GUI manager opens, and on first-boot / `vesper-update` migrate.
-
-**[4.0.0-beta3](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-beta3)** — `container start`/`shell`/`run` copy the host `resolv.conf` into the machine as a regular file instead of bind-mounting it, so apt/dpkg can replace `/etc/resolv.conf`. Debian and Ubuntu machines get an apt pin that blocks `systemd-resolved` (`/etc/apt/preferences.d/vesper`) and a `policy-rc.d` that skips service starts. Existing machines with a half-configured dpkg are repaired on start (`dpkg --configure -a`).
-
-**[4.0.0-beta2](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-beta2)** — `container run` recovers the Hyprland session (`WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, PipeWire, D-Bus) when doas or a desktop launcher strips the environment, and sets `MOZ_ENABLE_WAYLAND=1` for Firefox. Works from a terminal, the Containers GUI, and fuzzel shortcuts, including while the machine is stopped. `vesper-update` now orders preview < beta < final.
-
-**[4.0.0-preview1](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0-preview1)** — Container shortcuts (`.desktop` entries via `vesper-ctl container shortcut` / `shortcuts`), snapshots and clones (`snapshot` / `snapshots` / `restore` / `clone`), opt-in private network namespace (`--net private`, loopback only in this preview), more distros (`opensuse`, `void`, `nixos`), and a Containers window in `vesper-gui` (`vesper-ctl containers`). Desktop environments inside a container, and private-net NAT, are deferred. Firefox/`container run` on the host Hyprland desktop is unchanged.
-
-**3.0.6** (also seeded here) — `vesper-update` stable/beta channels. Stable tracks [vesper-os](https://github.com/rawanaljarazi-create/vesper-os).
+**[3.0.0](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.0)** — systemd-nspawn-style containers via `vesper-ctl container`, without switching the host to systemd. Shared host network, DNS, and timezone; GUI apps on the Hyprland desktop with `run`.
