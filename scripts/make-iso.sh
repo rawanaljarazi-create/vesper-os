@@ -1,7 +1,7 @@
 #!/bin/sh
 # make-iso.sh — build a bootable Alpine + Hyprland live ISO
-#   VESPER_VERSION=4.0.6 VESPER_CHANNEL=beta   (default)
-#   VESPER_VERSION=4.0.0 VESPER_CHANNEL=stable VESPER_BUILD=<same> for the stable ISO
+#   VESPER_VERSION=4.0.7 VESPER_CHANNEL=beta   (default)
+#   VESPER_CHANNEL=stable VESPER_BUILD=<same> for the stable ISO (same version, channel stamped)
 # Usage:
 #   ./scripts/make-iso.sh            # build + QEMU serial smoke test
 #   ./scripts/make-iso.sh build      # build only
@@ -17,9 +17,9 @@ ISOTREE="$STAGE/iso-tree"
 INITRAMFS_DIR="$STAGE/initramfs"
 RELEASES="$REPO/releases"
 OVERLAY="$REPO/overlay"
-VESPER_VERSION="${VESPER_VERSION:-4.0.6}"
+VESPER_VERSION="${VESPER_VERSION:-4.0.7}"
 VESPER_CHANNEL="${VESPER_CHANNEL:-beta}"
-# Same value is stamped into both the beta 4.0.6 and stable 4.0.0 ISOs.
+# Same value is stamped into both the beta and stable 4.0.7 ISOs.
 if [ -z "${VESPER_BUILD:-}" ]; then
 	VESPER_BUILD=$(CDPATH= cd -- "$REPO" && git rev-parse --short=12 HEAD 2>/dev/null || true)
 fi
@@ -277,7 +277,7 @@ restore_shadow_perms() {
 
 
 # Write VERSION, VESPER_BUILD and the update channel into the rootfs.
-# Used so the beta 4.0.6 and stable 4.0.0 ISOs can share one build id.
+# Used so the beta and stable ISOs of one release can share one build id.
 stamp_release() {
 	_ver=$VESPER_VERSION
 	_ch=$VESPER_CHANNEL

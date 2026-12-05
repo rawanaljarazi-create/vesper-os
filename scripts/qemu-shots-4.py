@@ -6,7 +6,7 @@ hyprctl, and grabs the actual display with QMP screendump. One pass, no retries.
 """
 import os, socket, subprocess, sys, time
 
-ISO = sys.argv[1] if len(sys.argv) > 1 else "/workspace/vesper-os/releases/vesperos-4.0.6-x86_64.iso"
+ISO = sys.argv[1] if len(sys.argv) > 1 else "/workspace/vesper-os/releases/vesperos-4.0.7-x86_64.iso"
 OUT = sys.argv[2] if len(sys.argv) > 2 else "/workspace/vesper-os/trailer/shots"
 QMP = "/workspace/vesper-4.0-work/qmp.sock"
 SER = "/workspace/vesper-4.0-work/serial.sock"
@@ -65,7 +65,7 @@ def shot(name, settle=1.5):
     r = qmp('{"execute":"screendump","arguments":{"filename":"%s","format":"png"}}' % path)
     print("shot", name, os.path.exists(path), r.strip()[:80], flush=True)
 
-ok = wait_for("VesperOS 4.0.6 live is ready", 240)
+ok = wait_for("VesperOS 4.0.7 live is ready", 240)
 print("ready marker:", ok, flush=True)
 pump(3); sh("")
 wait_for("$ ", 20)
@@ -103,7 +103,7 @@ shot("11-settings", 3)
 
 sh("hyprctl dispatch workspace 1", 2)
 sh("notify-send -a VesperOS 'Welcome to VesperOS 4.0' 'A calmer desktop. Press Super+N for notifications.'", 1)
-sh("notify-send -a VesperOS -i system-software-update 'VesperOS 4.0.6 is available' 'A new beta release is ready. Update with:  doas vesper-update'", 2)
+sh("notify-send -a VesperOS -i system-software-update 'VesperOS 4.0.7 is available' 'A new beta release is ready. Update with:  doas vesper-update'", 2)
 shot("05-notification", 6)
 sh("timeout 5 swaync-client -op -sw || { sleep 4; timeout 5 swaync-client -op -sw; }", 3)
 shot("06-notification-center", 4)
@@ -117,9 +117,10 @@ shot("08-launcher", 2)
 sh("pkill -x fuzzel", 1)
 
 sh("vesper-nightlight on", 1)
-# Night light must be a gamma client (wlsunset), not a screen shader
-# (which can eat clicks). These prints land in the serial log.
-sh("pgrep -x wlsunset >/dev/null && echo WLSUNSET_OK || echo WLSUNSET_MISSING; hyprctl getoption decoration:screen_shader", 1)
+# Night light = screen shader. It must NEVER signal waybar (a real-time signal
+# deadlocks waybar's main thread). Check the shader is set and waybar's main
+# thread is still idle (poll), not stuck in a futex wait.
+sh("hyprctl getoption decoration:screen_shader | head -1; W=$(pgrep -x waybar); echo WAYBAR_MAIN=$(cat /proc/$W/task/$W/wchan)", 1)
 sh("hyprctl dispatch workspace 2", 2)
 shot("09-nightlight", 2)
 sh("vesper-nightlight off", 2)

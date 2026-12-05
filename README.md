@@ -40,20 +40,22 @@ A custom **Alpine Linux** live (and installable) system with a clean, minimal
 
 ## Flash the ISO to a USB stick
 
-Download **[VesperOS 4.0.0](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v4.0.0)**
-(`vesperos-4.0.0-x86_64.iso`, ~680 MiB) and its SHA256 checksum. SHA256:
+Download **[VesperOS 4.0.7](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v4.0.7)**
+(`vesperos-4.0.7-x86_64.iso`, ~680 MiB) and its SHA256 checksum. SHA256:
 
 ```
-9908bb7e669559a79fd68d86845d81e016e8f84b1936ae798fa40f9bfb734072  vesperos-4.0.0-x86_64.iso
+dbd2c0e9740f45de1178a70b07727c84f9335c323dae5d4e6beed9393ddf9478  vesperos-4.0.7-x86_64.iso
 ```
 
-Verify with `sha256sum -c vesperos-4.0.0-x86_64.iso.sha256`. This image is the
-same build as beta 4.0.6 (`VESPER_BUILD=988e4d42d78c`). Newer builds appear under
+Verify with `sha256sum -c vesperos-4.0.7-x86_64.iso.sha256`. This is the first
+stable 4.x release. It is the same build as beta 4.0.7 (`VESPER_BUILD=d0660fbc68e7`).
+Newer builds appear under
 [Releases](https://github.com/rawanaljarazi-create/vesper-os/releases).
 The previous stable ISO, [3.0.6](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.6), remains available.
 
-Night light (Super+Shift+N, the Waybar button, or the notification center) uses
-wlsunset and does not block the rest of the desktop.
+Night light (Super+Shift+N, the Waybar button, or the notification center)
+warms the screen with a compositor shader and no longer freezes the bar.
+After updating from an earlier 4.0 build, log out and in once.
 
 A beta channel with more frequent builds is published at
 [rawanaljarazi-create/vesper-os-beta](https://github.com/rawanaljarazi-create/vesper-os-beta).

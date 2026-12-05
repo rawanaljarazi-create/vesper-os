@@ -74,8 +74,7 @@
   "custom/nightlight": {
     "exec": "vesper-nightlight waybar",
     "return-type": "json",
-    "interval": "once",
-    "signal": 8,
+    "interval": 2,
     "on-click": "vesper-nightlight toggle"
   },
   "custom/notifications": {

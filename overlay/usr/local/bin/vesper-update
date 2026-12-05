@@ -4,7 +4,7 @@
 # without repartitioning, formatting, or touching user data.
 set -eu
 
-SCRIPT_VERSION="4.0.6"
+SCRIPT_VERSION="4.0.7"
 STABLE_REPO="rawanaljarazi-create/vesper-os"
 BETA_REPO="rawanaljarazi-create/vesper-os-beta"
 CHANNEL_FILE="${VESPER_UPDATE_CHANNEL_FILE:-/etc/vesper/update-channel}"
@@ -56,7 +56,7 @@ full update:  doas vesper-update --repair
 
 The update channel is stored in /etc/vesper/update-channel (default: stable,
 or beta for 4.0.1–4.0.6 and pre-release installs that have no channel file).
-A matching VESPER_BUILD (e.g. stable 4.0.0 and beta 4.0.6 of the same image)
+A matching VESPER_BUILD (the stable and beta ISO of one release)
 is treated as up to date, not as an upgrade or a downgrade.
   stable  https://github.com/rawanaljarazi-create/vesper-os/releases/latest
   beta    https://github.com/rawanaljarazi-create/vesper-os-beta/releases/latest
@@ -225,7 +225,7 @@ ver_pre_num() {
 }
 
 # Return 0 if $1 is older than $2 (leading v ignored).
-# 4.0.0-preview1 < 4.0.0-beta2 < ... < 4.0.0-beta8 < 4.0.0 < 4.0.1 < 4.0.2 < 4.0.3 < 4.0.4 < 4.0.5 < 4.0.6
+# 4.0.0-preview1 < 4.0.0-beta2 < ... < 4.0.0-beta8 < 4.0.0 < 4.0.1 < 4.0.2 < 4.0.3 < 4.0.4 < 4.0.5 < 4.0.6 < 4.0.7
 ver_lt() {
 	_a=$(norm_ver "$1")
 	_b=$(norm_ver "$2")
@@ -607,7 +607,7 @@ parse_release() {
 	REL_VERSION=$(norm_ver "$REL_TAG")
 	REL_BUILD=""
 	# Release notes (and a .build asset body, if we fetched one) may carry
-	# VESPER_BUILD=<id> so beta 4.0.6 and stable 4.0.0 can share a build.
+	# VESPER_BUILD=<id> so the beta and stable ISOs of one release can share a build.
 	_body=$(json_unquote_field "$_js" body)
 	REL_BUILD=$(printf '%s\n' "$_body" | awk '
 		{
@@ -630,7 +630,7 @@ parse_release() {
 }
 
 # True when the installed image and the candidate release are the same build
-# (stable 4.0.0 == beta 4.0.6), so this is neither an upgrade nor a downgrade.
+# (stable == beta twin), so this is neither an upgrade nor a downgrade.
 build_matches() {
 	[ -n "${INSTALLED_BUILD:-}" ] && [ -n "${REL_BUILD:-}" ] && [ "$INSTALLED_BUILD" = "$REL_BUILD" ]
 }
