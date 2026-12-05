@@ -28,12 +28,12 @@ See [Releases](https://github.com/rawanaljarazi-create/vesper-os-beta/releases).
 
 ## Current release
 
-**[VesperOS 4.0.5](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.5)**
-(`vesperos-4.0.5-x86_64.iso`, ~680 MiB). Published on this beta channel first.
-The same build is also the stable **[4.0.0](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v4.0.0)** release (`VESPER_BUILD=7dccdf3a1fb9`).
+**[VesperOS 4.0.6](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.6)**
+(`vesperos-4.0.6-x86_64.iso`, ~680 MiB). Published on this beta channel first.
+The same build is the first stable **[4.0.0](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v4.0.0)** release (`VESPER_BUILD=988e4d42d78c`).
 
 ```
-e4b6ab6a44e5c8d82a186c48db0aae63bb563b67dc50dbcfb1971f8ad0382c51  vesperos-4.0.5-x86_64.iso
+4962863fd86f3b2f0541cb37cbc6ba156fbe1aaa180c1acb57bc90b3c36603da  vesperos-4.0.6-x86_64.iso
 ```
 
 Beta testers on any 4.0 preview/beta (or on 3.0.6 with the beta channel):
@@ -45,6 +45,8 @@ doas vesper-update
 ```
 
 ## Changelog
+
+**[4.0.6](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.6)** — The night light toggle (Waybar, notification-center quick setting, and Super+Shift+N) no longer freezes the desktop. The old Hyprland screen shader could leave the session unable to accept clicks; night light now uses detached `wlsunset` (gamma only, no surface, no input grab) and clears any leftover shader. The 4.0.5 updater/channel logic is unchanged.
 
 **[4.0.5](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.5)** — `vesper-update` no longer treats a 4.0.x install as a downgrade of stable 3.0.6 (or of stable 4.0.0 when it is the same build). Beta ISOs now ship with the beta channel set; installs without a channel file that are on 4.0.1–4.0.5 or a pre-release follow beta. The updater picks the highest version on the channel, not only GitHub's "latest" flag. `VESPER_BUILD` in `/etc/os-release` marks the stable 4.0.0 and beta 4.0.5 images as the same build, so that is not an upgrade or a downgrade.
 

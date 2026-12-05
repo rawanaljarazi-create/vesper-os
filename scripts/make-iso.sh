@@ -1,6 +1,6 @@
 #!/bin/sh
 # make-iso.sh — build a bootable Alpine + Hyprland live ISO
-#   VESPER_VERSION=4.0.5 VESPER_CHANNEL=beta   (default)
+#   VESPER_VERSION=4.0.6 VESPER_CHANNEL=beta   (default)
 #   VESPER_VERSION=4.0.0 VESPER_CHANNEL=stable VESPER_BUILD=<same> for the stable ISO
 # Usage:
 #   ./scripts/make-iso.sh            # build + QEMU serial smoke test
@@ -17,9 +17,9 @@ ISOTREE="$STAGE/iso-tree"
 INITRAMFS_DIR="$STAGE/initramfs"
 RELEASES="$REPO/releases"
 OVERLAY="$REPO/overlay"
-VESPER_VERSION="${VESPER_VERSION:-4.0.5}"
+VESPER_VERSION="${VESPER_VERSION:-4.0.6}"
 VESPER_CHANNEL="${VESPER_CHANNEL:-beta}"
-# Same value is stamped into both the beta 4.0.5 and stable 4.0.0 ISOs.
+# Same value is stamped into both the beta 4.0.6 and stable 4.0.0 ISOs.
 if [ -z "${VESPER_BUILD:-}" ]; then
 	VESPER_BUILD=$(CDPATH= cd -- "$REPO" && git rev-parse --short=12 HEAD 2>/dev/null || true)
 fi
@@ -277,7 +277,7 @@ restore_shadow_perms() {
 
 
 # Write VERSION, VESPER_BUILD and the update channel into the rootfs.
-# Used so the beta 4.0.5 and stable 4.0.0 ISOs can share one build id.
+# Used so the beta 4.0.6 and stable 4.0.0 ISOs can share one build id.
 stamp_release() {
 	_ver=$VESPER_VERSION
 	_ch=$VESPER_CHANNEL
@@ -307,7 +307,7 @@ stamp_release() {
 	for _f in "$ROOTFS/etc/issue" "$ROOTFS/etc/motd" "$ROOTFS/usr/share/vesper/issue" "$ROOTFS/usr/share/vesper/motd"; do
 		[ -f "$_f" ] || continue
 		_tmp=$(mktemp)
-		sed "s/4\.0\.5/$_ver/g" "$_f" > "$_tmp"
+		sed "s/4\.0\.[0-9][0-9]*/$_ver/g" "$_f" > "$_tmp"
 		$SUDO cp "$_tmp" "$_f"
 		rm -f "$_tmp"
 	done
