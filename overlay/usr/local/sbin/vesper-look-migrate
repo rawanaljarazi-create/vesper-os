@@ -27,6 +27,40 @@ is_default() {
 }
 owner_of() { stat -c '%u:%g' "$1" 2>/dev/null || echo 0:0; }
 
+# Replace leftover "exec-once = swaybg ..." (older releases) with
+# vesper-wallpaper so a saved ~/.config/vesper/wallpaper is not covered.
+# If a vesper-wallpaper exec-once is already present, just drop the swaybg line.
+# Idempotent; files without a matching line are left untouched.
+fix_swaybg_exec() {
+	_home=$1
+	[ -d "$_home/.config/hypr" ] || return 0
+	for _f in "$_home/.config/hypr/"*.conf; do
+		[ -f "$_f" ] || continue
+		grep -Eq '^[[:space:]]*exec-once[[:space:]]*=[[:space:]]*swaybg[[:space:]]' "$_f" || continue
+		_has_wp=0
+		if grep -Eq '^[[:space:]]*exec-once[[:space:]]*=[[:space:]]*(/usr/local/bin/)?vesper-wallpaper([[:space:]]|$)' "$_f"; then
+			_has_wp=1
+		fi
+		_tmp="$_f.tmp.$$"
+		_own=$(owner_of "$_f")
+		_mode=$(stat -c '%a' "$_f" 2>/dev/null || echo 644)
+		awk -v has_wp="$_has_wp" '
+			BEGIN { done = (has_wp == 1) }
+			/^[[:space:]]*exec-once[[:space:]]*=[[:space:]]*swaybg[[:space:]]/ {
+				if (!done) {
+					print "exec-once = /usr/local/bin/vesper-wallpaper"
+					done = 1
+				}
+				next
+			}
+			{ print }
+		' "$_f" > "$_tmp" || { rm -f "$_tmp"; continue; }
+		mv -f "$_tmp" "$_f"
+		chown "$_own" "$_f" 2>/dev/null || true
+		chmod "$_mode" "$_f" 2>/dev/null || true
+	done
+}
+
 write_thin_hypr() {
 	_f=$1
 	_own=$(owner_of "$_f")
@@ -52,6 +86,7 @@ retire() {
 migrate_home() {
 	_home=$1
 	_force=${2:-0}
+	fix_swaybg_exec "$_home"
 	_hc="$_home/.config/hypr/hyprland.conf"
 	if [ -f "$_hc" ] && ! grep -q '^source *= */usr/share/vesper/hypr/hyprland.conf' "$_hc"; then
 		if [ "$_force" = 1 ] || is_default "$_hc" "$HYPR_DEFAULTS"; then
@@ -81,11 +116,23 @@ if [ "${1:-}" = "--reset" ]; then
 fi
 
 [ "$(id -u)" -eq 0 ] || { echo "run as root, or use --reset for your own account" >&2; exit 1; }
-[ -f "$MARK" ] && [ "${1:-}" != "--again" ] && exit 0
+_fix_homes() {
+	for _home in /home/* /root /etc/skel; do
+		[ -d "$_home" ] || continue
+		fix_swaybg_exec "$_home"
+	done
+}
+# The look-4.0 mark skips the one-shot default-config rewrite, but leftover
+# swaybg exec-once lines must still be fixed on every update / first boot.
+if [ -f "$MARK" ] && [ "${1:-}" != "--again" ]; then
+	_fix_homes
+	exit 0
+fi
 for _home in /home/* /root; do
 	[ -d "$_home/.config" ] || continue
 	migrate_home "$_home" 0
 done
+_fix_homes
 mkdir -p "$(dirname "$MARK")"
 date > "$MARK" 2>/dev/null || true
 exit 0

@@ -1,5 +1,32 @@
 # VesperOS 4.0 handoff
 
+## 4.0.3 (5 Dec 2026, Asia/Amman)
+
+Published on the beta repo as a normal (non-prerelease) release, `v4.0.3`.
+Not on stable. `ver_lt` already orders 4.0.2 < 4.0.3.
+
+On 4.0.2, a saved wallpaper in `~/.config/vesper/wallpaper` was applied, but
+a leftover `exec-once = swaybg -i /usr/share/vesper/wallpaper.png -m fill`
+in the user's `~/.config/hypr/*.conf` (from an older release) ran at login
+and covered it. `vesper-wallpaper` by hand exited 0.
+
+`vesper-look-migrate` now, on every update and first boot (even when the
+look-4.0 mark already exists), walks each user home and `/etc/skel` and
+replaces `^\s*exec-once\s*=\s*swaybg .*` with
+`exec-once = /usr/local/bin/vesper-wallpaper`. If that exec-once is already
+present, the swaybg line is deleted. Idempotent; other lines are untouched.
+`vesper-desktop-start` re-applies the saved wallpaper after 2 seconds.
+
+Manual one-liner (then log out/in, or run `vesper-wallpaper`):
+
+```
+sed -i 's|^[[:space:]]*exec-once[[:space:]]*=[[:space:]]*swaybg .*|exec-once = /usr/local/bin/vesper-wallpaper|' ~/.config/hypr/*.conf
+```
+
+ISO SHA256: `9ba281dabf894f2a974d4c052b881773e5759435e3445f6eff4d6f89a89c5823`  `vesperos-4.0.3-x86_64.iso`.
+
+
+
 ## 4.0.2 (5 Dec 2026, Asia/Amman)
 
 Published on the beta repo as a normal (non-prerelease) release, `v4.0.2`.

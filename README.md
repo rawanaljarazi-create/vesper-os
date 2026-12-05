@@ -28,12 +28,12 @@ See [Releases](https://github.com/rawanaljarazi-create/vesper-os-beta/releases).
 
 ## Current release
 
-**[VesperOS 4.0.2](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.2)**
-(`vesperos-4.0.2-x86_64.iso`, ~680 MiB). Published on this beta channel first
+**[VesperOS 4.0.3](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.3)**
+(`vesperos-4.0.3-x86_64.iso`, ~680 MiB). Published on this beta channel first
 (not on stable).
 
 ```
-d2862ed364224f6dcaf5e9934f52c976bebd56ff8194a525b696467852b523cf  vesperos-4.0.2-x86_64.iso
+9ba281dabf894f2a974d4c052b881773e5759435e3445f6eff4d6f89a89c5823  vesperos-4.0.3-x86_64.iso
 ```
 
 Beta testers on any 4.0 preview/beta (or on 3.0.6 with the beta channel):
@@ -45,6 +45,8 @@ doas vesper-update
 ```
 
 ## Changelog
+
+**[4.0.3](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.3)** — A leftover `exec-once = swaybg ...` line in a user's Hyprland config (from an older release) could start after login and cover the wallpaper saved in Settings. On update and first boot, that line is replaced with `exec-once = /usr/local/bin/vesper-wallpaper` (or dropped if that command is already present). The saved wallpaper is also re-applied a couple of seconds into the session.
 
 **[4.0.2](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.2)** — The wallpaper picked in Settings → Appearance is saved to `~/.config/vesper/wallpaper` and applied by `vesper-wallpaper` at every login (including after a hotswap restore). Previously, Settings could apply the image live via swaybg without writing that file (for example when `/usr/local/bin` was not on PATH), so a reboot fell back to the default Dusk wallpaper. Updates and look-migrate do not overwrite a saved choice.
 

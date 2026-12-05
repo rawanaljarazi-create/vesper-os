@@ -50,6 +50,8 @@ elif command -v mako >/dev/null 2>&1; then
 fi
 
 /usr/local/bin/vesper-wallpaper >/dev/null 2>&1 || true
+# Re-apply after a beat so a leftover user exec-once swaybg cannot stay on top.
+( sleep 2; /usr/local/bin/vesper-wallpaper >/dev/null 2>&1 ) &
 /usr/local/bin/vesper-osd start >/dev/null 2>&1 || true
 /usr/local/bin/vesper-nightlight restore >/dev/null 2>&1 || true
 /usr/local/bin/vesper-idle >/dev/null 2>&1 &
