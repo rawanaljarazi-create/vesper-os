@@ -241,8 +241,8 @@ The updater has a **stable** and a **beta** channel (default: stable), stored in
 [rawanaljarazi-create/vesper-os](https://github.com/rawanaljarazi-create/vesper-os).
 Beta tracks the latest release of the dedicated repo
 [rawanaljarazi-create/vesper-os-beta](https://github.com/rawanaljarazi-create/vesper-os-beta).
-Pre-release builds such as 4.0.0 are published only to the beta repo so
-stable users are not updated.
+Newer preview and beta builds are published only to the beta repo so
+stable users stay on 4.0.0 until the next stable release.
 
 ```bash
 vesper-update --channel            # show current channel
@@ -264,6 +264,8 @@ stage/       temporary rootfs / squashfs (safe to delete after a build)
 ```
 
 ## Changelog
+
+**[4.0.0](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v4.0.0)** — First stable 4.x (same build as beta 4.0.6, `VESPER_BUILD=988e4d42d78c`). New look, notification center, OSD, night light, Bluetooth audio, suspend/hibernate, power profiles, update notifications, GUI/dual-boot installer, containers (TTY hotswap), and rollback. Night light uses detached wlsunset so toggling it does not freeze the desktop.
 
 **[3.0.6](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.6)** — `vesper-update` gains a stable/beta channel (`/etc/vesper/update-channel`, default stable). Beta follows [vesper-os-beta](https://github.com/rawanaljarazi-create/vesper-os-beta); switching back to stable does not downgrade. `vesper-ctl channel` and the update GUI can switch channels.
 
