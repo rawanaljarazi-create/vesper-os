@@ -15,7 +15,7 @@ A custom **Alpine Linux** live (and installable) system with a clean, minimal
 - Default user: `vesper` / `vesper` (root is also `vesper`)
 - Hostname: `vesper` — timezone defaults to **Asia/Amman** (configurable during install)
 - Hardware support: `amdgpu` + Mesa, AMD microcode (`/boot/amd-ucode.img`), and Realtek Wi-Fi/BT firmware included out of the box
-- Current release: **[VesperOS 4.0.0](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v4.0.0)** (hybrid BIOS+UEFI x86_64 ISO, ~680 MiB). The previous stable release, [3.0.6](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.6), remains available.
+- Current release: **[VesperOS 4.0.7](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v4.0.7)** (hybrid BIOS+UEFI x86_64 ISO, ~680 MiB). The previous stable release, [3.0.6](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.6), remains available.
 
 ## System requirements
 
@@ -244,7 +244,7 @@ The updater has a **stable** and a **beta** channel (default: stable), stored in
 Beta tracks the latest release of the dedicated repo
 [rawanaljarazi-create/vesper-os-beta](https://github.com/rawanaljarazi-create/vesper-os-beta).
 Newer preview and beta builds are published only to the beta repo so
-stable users stay on 4.0.0 until the next stable release.
+stable users stay on the latest stable release until the next one.
 
 ```bash
 vesper-update --channel            # show current channel
@@ -267,7 +267,7 @@ stage/       temporary rootfs / squashfs (safe to delete after a build)
 
 ## Changelog
 
-**[4.0.0](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v4.0.0)** — First stable 4.x (same build as beta 4.0.6, `VESPER_BUILD=988e4d42d78c`). New look, notification center, OSD, night light, Bluetooth audio, suspend/hibernate, power profiles, update notifications, GUI/dual-boot installer, containers (TTY hotswap), and rollback. Night light uses detached wlsunset so toggling it does not freeze the desktop.
+**[4.0.7](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v4.0.7)** — First stable 4.x (same build as beta 4.0.7, `VESPER_BUILD=d0660fbc68e7`). New look, notification center, OSD, night light, Bluetooth audio, suspend/hibernate, power profiles, update notifications, GUI/dual-boot installer, containers (TTY hotswap), and rollback. Includes the night light fix: the button used to deadlock Waybar (a refresh signal hung its main thread), so nothing in the bar could be clicked afterwards. Waybar is no longer signalled, and the tint is a compositor shader that works on every GPU.
 
 **[3.0.6](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.6)** — `vesper-update` gains a stable/beta channel (`/etc/vesper/update-channel`, default stable). Beta follows [vesper-os-beta](https://github.com/rawanaljarazi-create/vesper-os-beta); switching back to stable does not downgrade. `vesper-ctl channel` and the update GUI can switch channels.
 
