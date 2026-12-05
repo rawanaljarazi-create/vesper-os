@@ -44,13 +44,16 @@ Download **[VesperOS 4.0.0](https://github.com/rawanaljarazi-create/vesper-os/re
 (`vesperos-4.0.0-x86_64.iso`, ~680 MiB) and its SHA256 checksum. SHA256:
 
 ```
-4735a13b7c9d15ea6ab661df6b01e6b544070e97773a31b0266680b4752464e4  vesperos-4.0.0-x86_64.iso
+9908bb7e669559a79fd68d86845d81e016e8f84b1936ae798fa40f9bfb734072  vesperos-4.0.0-x86_64.iso
 ```
 
 Verify with `sha256sum -c vesperos-4.0.0-x86_64.iso.sha256`. This image is the
-same build as beta 4.0.5 (`VESPER_BUILD=7dccdf3a1fb9`). Newer builds appear under
+same build as beta 4.0.6 (`VESPER_BUILD=988e4d42d78c`). Newer builds appear under
 [Releases](https://github.com/rawanaljarazi-create/vesper-os/releases).
 The previous stable ISO, [3.0.6](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.6), remains available.
+
+Night light (Super+Shift+N, the Waybar button, or the notification center) uses
+wlsunset and does not block the rest of the desktop.
 
 A beta channel with more frequent builds is published at
 [rawanaljarazi-create/vesper-os-beta](https://github.com/rawanaljarazi-create/vesper-os-beta).

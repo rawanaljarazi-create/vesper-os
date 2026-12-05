@@ -3,7 +3,7 @@
 # Copies the live rootfs (not vanilla Alpine) and installs GRUB.
 set -eu
 
-VERSION="4.0.5"
+VERSION="4.0.6"
 YES=0
 DRY=0
 DISK=""

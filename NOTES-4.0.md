@@ -1,5 +1,31 @@
 # VesperOS 4.0 handoff
 
+## 4.0.6 (5 Dec 2026, Asia/Amman)
+
+Published on the beta repo as a normal (non-prerelease) release, `v4.0.6`.
+The same build is the first stable 4.x, published as `v4.0.0`
+(`VESPER_BUILD=988e4d42d78c`). The earlier stable 4.0.0 tag/release was
+removed; 3.0.6 is Latest until this is published. `ver_lt` already orders
+4.0.5 < 4.0.6.
+
+Root cause: `vesper-nightlight` set `decoration:screen_shader` to
+`/usr/share/vesper/hypr/nightlight.frag`. That Hyprland post-process can
+leave the desktop unable to accept clicks after the Waybar or notification-
+center toggle (or Super+Shift+N). The command itself returned, but the
+compositor's shader pass broke input.
+
+Fix: prefer `hyprsunset` if present, otherwise `wlsunset` (already in the
+image) at a constant ~4000K via gamma-control. Start it with `setsid`, no
+stdin, in the background so waybar/swaync are not blocked. Never create a
+layer-shell surface. On apply/restore, clear any leftover screen shader
+with `[[EMPTY]]`. The state file `~/.config/vesper/nightlight` is unchanged
+and still restored at login.
+
+ISO SHA256: `4962863fd86f3b2f0541cb37cbc6ba156fbe1aaa180c1acb57bc90b3c36603da`  `vesperos-4.0.6-x86_64.iso`.
+Stable 4.0.0 ISO SHA256: `9908bb7e669559a79fd68d86845d81e016e8f84b1936ae798fa40f9bfb734072`  `vesperos-4.0.0-x86_64.iso`.
+
+
+
 ## 4.0.5 (5 Dec 2026, Asia/Amman)
 
 Published on the beta repo as a normal (non-prerelease) release, `v4.0.5`.
