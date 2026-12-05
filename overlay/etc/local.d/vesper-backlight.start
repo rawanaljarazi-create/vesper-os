@@ -1,0 +1,13 @@
+#!/bin/sh
+# Make backlight sysfs writable for the video group (covers devices already
+# present when the udev rule was installed) and load WMI/ACPI hotkey modules.
+for _f in /sys/class/backlight/*/brightness; do
+	[ -e "$_f" ] || continue
+	chgrp video "$_f" 2>/dev/null || true
+	chmod g+w "$_f" 2>/dev/null || true
+done
+# hp_wmi turns firmware hotkeys into evdev XF86* keys. Harmless if absent.
+for _m in sparse-keymap wmi hp_wmi; do
+	modprobe "$_m" 2>/dev/null || true
+done
+exit 0

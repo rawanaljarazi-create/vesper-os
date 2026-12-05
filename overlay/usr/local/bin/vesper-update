@@ -4,7 +4,7 @@
 # without repartitioning, formatting, or touching user data.
 set -eu
 
-SCRIPT_VERSION="4.0.0"
+SCRIPT_VERSION="4.0.1"
 STABLE_REPO="rawanaljarazi-create/vesper-os"
 BETA_REPO="rawanaljarazi-create/vesper-os-beta"
 CHANNEL_FILE="${VESPER_UPDATE_CHANNEL_FILE:-/etc/vesper/update-channel}"

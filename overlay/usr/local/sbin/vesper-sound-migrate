@@ -94,6 +94,29 @@ bindl  = , XF86AudioMicMute, exec, wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle'
 		cat "$_tmp" > "$_f"
 		rm -f "$_tmp"
 	fi
+	# 4.0.1: route keys through vesper-osd (OSD + pactl fallback).
+	patch_file "$_f" \
+		"bindel = , XF86AudioRaiseVolume, exec, wpctl set-volume -l 1.5 @DEFAULT_AUDIO_SINK@ 5%+" \
+		"bindel = , XF86AudioRaiseVolume, exec, vesper-osd volume up"
+	patch_file "$_f" \
+		"bindel = , XF86AudioLowerVolume, exec, wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-" \
+		"bindel = , XF86AudioLowerVolume, exec, vesper-osd volume down"
+	patch_file "$_f" \
+		"bindl  = , XF86AudioMute, exec, wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle" \
+		"bindl  = , XF86AudioMute, exec, vesper-osd volume mute"
+	patch_file "$_f" \
+		"bindl  = , XF86AudioMicMute, exec, wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle" \
+		"bindl  = , XF86AudioMicMute, exec, vesper-osd mic mute"
+	if ! grep -Fq 'XF86MonBrightnessUp' "$_f"; then
+		_tmp=$(mktemp) || return 0
+		if grep -Fq 'vesper-osd volume mute' "$_f"; then
+			sed -e '/vesper-osd volume mute/a\
+bindel = , XF86MonBrightnessUp, exec, vesper-osd brightness up\
+bindel = , XF86MonBrightnessDown, exec, vesper-osd brightness down' "$_f" > "$_tmp"
+			cat "$_tmp" > "$_f"
+		fi
+		rm -f "$_tmp"
+	fi
 	return 0
 }
 

@@ -1,5 +1,6 @@
 #!/bin/sh
 # vesper-osd — volume / brightness keys with an on-screen bar (wob).
+#   vesper-osd start
 #   vesper-osd volume up|down|mute    vesper-osd mic mute
 #   vesper-osd brightness up|down
 # Works without wob too (the change still happens, just no bar).
@@ -7,62 +8,269 @@ set -u
 run="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 fifo="$run/vesper-osd.fifo"
 ini=/usr/share/vesper/wob.ini
+pidf="$run/vesper-osd.pid"
+
+# When acpid invokes us as root, run the same command in the graphical session
+# so wpctl/pactl and wob see the user's PipeWire and Wayland sockets.
+forward_to_session() {
+	[ "$(id -u)" -eq 0 ] || return 1
+	[ -z "${WAYLAND_DISPLAY:-}" ] || return 1
+	_u=${DOAS_USER:-${SUDO_USER:-}}
+	_rd=""
+	_wd=""
+	_cands=""
+	if [ -n "$_u" ]; then
+		_cands="/run/user/$(id -u "$_u" 2>/dev/null)"
+	fi
+	for _cand in /run/user/*; do
+		[ -d "$_cand" ] || continue
+		case "$_cand" in */0) continue ;; esac
+		case " $_cands " in *" $_cand "*) ;; *) _cands="$_cands $_cand" ;; esac
+	done
+	for _rd in $_cands; do
+		[ -d "$_rd" ] || continue
+		_wd=""
+		for _s in "$_rd"/wayland-*; do
+			case "$_s" in *.lock) continue ;; esac
+			[ -S "$_s" ] || [ -e "$_s" ] || continue
+			_wd=$(basename "$_s")
+			break
+		done
+		[ -n "$_wd" ] && break
+	done
+	[ -n "$_rd" ] && [ -n "$_wd" ] || return 1
+	_uid=$(basename "$_rd")
+	_user=$(getent passwd "$_uid" 2>/dev/null | cut -d: -f1)
+	[ -n "$_user" ] || return 1
+	_env="XDG_RUNTIME_DIR=$_rd WAYLAND_DISPLAY=$_wd"
+	[ -S "$_rd/bus" ] && _env="$_env DBUS_SESSION_BUS_ADDRESS=unix:path=$_rd/bus"
+	[ -S "$_rd/pulse/native" ] && _env="$_env PULSE_SERVER=unix:$_rd/pulse/native"
+	if command -v doas >/dev/null 2>&1; then
+		# shellcheck disable=SC2086
+		doas -u "$_user" env $_env "$0" "$@"
+		exit $?
+	fi
+	if command -v sudo >/dev/null 2>&1; then
+		# shellcheck disable=SC2086
+		sudo -u "$_user" env $_env "$0" "$@"
+		exit $?
+	fi
+	return 1
+}
+
+osd_log() {
+	_l="${run}/vesper-osd.log"
+	printf '%s\n' "$*" >> "$_l" 2>/dev/null || true
+}
+
+wob_matches_wayland() {
+	_pid=$1
+	kill -0 "$_pid" 2>/dev/null || return 1
+	[ -n "${WAYLAND_DISPLAY:-}" ] || return 0
+	[ -r "/proc/$_pid/environ" ] || return 0
+	tr '\0' '\n' < "/proc/$_pid/environ" 2>/dev/null | grep -qx "WAYLAND_DISPLAY=${WAYLAND_DISPLAY}"
+}
 
 ensure_wob() {
-	command -v wob >/dev/null 2>&1 || return 1
-	[ -n "${WAYLAND_DISPLAY:-}" ] || return 1
+	command -v wob >/dev/null 2>&1 || { osd_log "wob not installed"; return 1; }
+	[ -n "${WAYLAND_DISPLAY:-}" ] || { osd_log "no WAYLAND_DISPLAY"; return 1; }
 	if [ ! -p "$fifo" ]; then
 		rm -f "$fifo"
-		mkfifo -m 0600 "$fifo" 2>/dev/null || return 1
+		mkfifo -m 0600 "$fifo" 2>/dev/null || { osd_log "mkfifo failed"; return 1; }
 	fi
-	if [ -r "$run/vesper-osd.pid" ] && kill -0 "$(cat "$run/vesper-osd.pid" 2>/dev/null)" 2>/dev/null; then
-		return 0
+	if [ -r "$pidf" ]; then
+		_old=$(tr -d ' \t\n' < "$pidf" 2>/dev/null)
+		if [ -n "$_old" ] && wob_matches_wayland "$_old"; then
+			return 0
+		fi
+		# Stale after a compositor restart / hotswap restore.
+		[ -n "$_old" ] && kill "$_old" 2>/dev/null || true
+		rm -f "$pidf"
 	fi
-	# Open the FIFO read-write so wob never sees EOF between key presses.
-	wob -c "$ini" 0<>"$fifo" >/dev/null 2>&1 &
-	echo $! > "$run/vesper-osd.pid"
-	return 0
+	_log="${run}/vesper-osd.log"
+	# setsid/nohup: vesper-osd is a short-lived bind script; without a new
+	# session, wob is SIGHUP'd when the script exits and the bar never shows.
+	if command -v setsid >/dev/null 2>&1; then
+		setsid wob -c "$ini" 0<>"$fifo" >>"$_log" 2>&1 &
+	else
+		nohup wob -c "$ini" 0<>"$fifo" >>"$_log" 2>&1 &
+	fi
+	echo $! > "$pidf"
+	_i=0
+	while [ "$_i" -lt 10 ]; do
+		kill -0 "$(cat "$pidf" 2>/dev/null)" 2>/dev/null && return 0
+		_i=$((_i + 1))
+		sleep 0.05
+	done
+	osd_log "wob failed to stay running"
+	return 1
 }
 
 show() {
-	# show VALUE [style]
+	# show VALUE [style] — never block the key bind if wob is not reading.
 	ensure_wob || return 0
-	printf '%s%s\n' "$1" "${2:+ $2}" > "$fifo" 2>/dev/null || true
+	[ -p "$fifo" ] || return 0
+	if command -v timeout >/dev/null 2>&1; then
+		timeout 0.2 sh -c 'printf "%s%s\n" "$1" "${2:+ $2}" 3<>"$3" >&3' _ "$1" "${2:-}" "$fifo" 2>/dev/null || true
+	else
+		printf '%s%s\n' "$1" "${2:+ $2}" 3<>"$fifo" >&3 2>/dev/null || true
+	fi
 }
 
 vol_state() {
-	# prints "<percent> <muted:0|1>" for the default sink (or source with $1=@DEFAULT_AUDIO_SOURCE@)
-	_t=$(wpctl get-volume "${1:-@DEFAULT_AUDIO_SINK@}" 2>/dev/null) || { echo "0 0"; return; }
-	_p=$(printf '%s\n' "$_t" | awk '{ printf "%d", $2 * 100 + 0.5 }')
-	case "$_t" in *MUTED*) echo "${_p:-0} 1" ;; *) echo "${_p:-0} 0" ;; esac
+	# prints "<percent> <muted:0|1>"
+	_dev=${1:-sink}
+	if command -v wpctl >/dev/null 2>&1; then
+		_t=""
+		if [ "$_dev" = source ]; then
+			_t=$(wpctl get-volume @DEFAULT_AUDIO_SOURCE@ 2>/dev/null) || _t=""
+		else
+			_t=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null) || _t=""
+		fi
+		if [ -n "$_t" ]; then
+			_p=$(printf '%s\n' "$_t" | awk '{ printf "%d", $2 * 100 + 0.5 }')
+			case "$_t" in *MUTED*) echo "${_p:-0} 1" ;; *) echo "${_p:-0} 0" ;; esac
+			return 0
+		fi
+	fi
+	if command -v pactl >/dev/null 2>&1; then
+		if [ "$_dev" = source ]; then
+			_p=$(pactl get-source-volume @DEFAULT_SOURCE@ 2>/dev/null | awk '/%/ { gsub(/%/,""); print $5; exit }')
+			_m=$(pactl get-source-mute @DEFAULT_SOURCE@ 2>/dev/null)
+		else
+			_p=$(pactl get-sink-volume @DEFAULT_SINK@ 2>/dev/null | awk '/%/ { gsub(/%/,""); print $5; exit }')
+			_m=$(pactl get-sink-mute @DEFAULT_SINK@ 2>/dev/null)
+		fi
+		_muted=0
+		case "$_m" in *yes*) _muted=1 ;; esac
+		echo "${_p:-0} $_muted"
+		return 0
+	fi
+	echo "0 0"
 }
 
+vol_cmd() {
+	# vol_cmd up|down|mute|micmute
+	_op=$1
+	if command -v wpctl >/dev/null 2>&1; then
+		case "$_op" in
+			up)
+				wpctl set-mute @DEFAULT_AUDIO_SINK@ 0 2>/dev/null
+				wpctl set-volume -l 1.5 @DEFAULT_AUDIO_SINK@ 5%+ 2>/dev/null && return 0 ;;
+			down) wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%- 2>/dev/null && return 0 ;;
+			mute) wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle 2>/dev/null && return 0 ;;
+			micmute) wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle 2>/dev/null && return 0 ;;
+		esac
+	fi
+	command -v pactl >/dev/null 2>&1 || return 1
+	case "$_op" in
+		up)
+			pactl set-sink-mute @DEFAULT_SINK@ 0 2>/dev/null
+			pactl set-sink-volume @DEFAULT_SINK@ +5% 2>/dev/null ;;
+		down) pactl set-sink-volume @DEFAULT_SINK@ -5% 2>/dev/null ;;
+		mute) pactl set-sink-mute @DEFAULT_SINK@ toggle 2>/dev/null ;;
+		micmute) pactl set-source-mute @DEFAULT_SOURCE@ toggle 2>/dev/null ;;
+	esac
+}
+
+bl_cmd() {
+	# bl_cmd up|down — brightnessctl, preferring the panel backlight.
+	command -v brightnessctl >/dev/null 2>&1 || return 1
+	_args="-q --class=backlight"
+	case "$1" in
+		up) _set="+5%" ;;
+		down) _set="5%-"; _args="$_args -n2" ;;
+		*) return 1 ;;
+	esac
+	# shellcheck disable=SC2086
+	if brightnessctl $_args set "$_set" >/dev/null 2>&1; then
+		return 0
+	fi
+	for _d in amdgpu_bl0 amdgpu_bl1 amdgpu_bl2 acpi_video0 intel_backlight nvidia_wmi_ec_backlight; do
+		[ -d "/sys/class/backlight/$_d" ] || continue
+		case "$1" in
+			up) brightnessctl -q -d "$_d" set +5% >/dev/null 2>&1 && return 0 ;;
+			down) brightnessctl -q -n2 -d "$_d" set 5%- >/dev/null 2>&1 && return 0 ;;
+		esac
+	done
+	# Last resort: first backlight device, including a direct sysfs write.
+	_dev=""
+	for _d in /sys/class/backlight/*; do
+		[ -d "$_d" ] || continue
+		_dev=$(basename "$_d")
+		break
+	done
+	[ -n "$_dev" ] || return 1
+	case "$1" in
+		up) brightnessctl -q -d "$_dev" set +5% >/dev/null 2>&1 && return 0 ;;
+		down) brightnessctl -q -n2 -d "$_dev" set 5%- >/dev/null 2>&1 && return 0 ;;
+	esac
+	_f=/sys/class/backlight/$_dev/brightness
+	_m=$(cat /sys/class/backlight/$_dev/max_brightness 2>/dev/null) || return 1
+	_c=$(cat "$_f" 2>/dev/null) || return 1
+	[ -n "$_m" ] && [ "$_m" -gt 0 ] 2>/dev/null || return 1
+	_step=$(( _m * 5 / 100 ))
+	[ "$_step" -gt 0 ] || _step=1
+	case "$1" in
+		up) _n=$((_c + _step)); [ "$_n" -gt "$_m" ] && _n=$_m ;;
+		down) _n=$((_c - _step)); [ "$_n" -lt 0 ] && _n=0 ;;
+		*) return 1 ;;
+	esac
+	printf '%s\n' "$_n" > "$_f" 2>/dev/null
+}
+
+bl_percent() {
+	if command -v brightnessctl >/dev/null 2>&1; then
+		_c=$(brightnessctl -q --class=backlight get 2>/dev/null) || _c=$(brightnessctl get 2>/dev/null)
+		_m=$(brightnessctl -q --class=backlight max 2>/dev/null) || _m=$(brightnessctl max 2>/dev/null)
+		if [ -n "$_c" ] && [ -n "$_m" ] && [ "$_m" -gt 0 ] 2>/dev/null; then
+			echo $(( (_c * 100 + _m / 2) / _m ))
+			return 0
+		fi
+	fi
+	for _d in /sys/class/backlight/*; do
+		[ -f "$_d/brightness" ] || continue
+		_c=$(cat "$_d/brightness" 2>/dev/null)
+		_m=$(cat "$_d/max_brightness" 2>/dev/null)
+		if [ -n "$_c" ] && [ -n "$_m" ] && [ "$_m" -gt 0 ] 2>/dev/null; then
+			echo $(( (_c * 100 + _m / 2) / _m ))
+			return 0
+		fi
+	done
+	return 1
+}
+
+# acpid (root, no session env) → the logged-in graphical user.
+# On a successful dispatch, forward_to_session exits. Fall through only
+# when no graphical session was found (e.g. brightness from a TTY).
+if [ "${1:-}" != "start" ]; then
+	forward_to_session "$@" || true
+fi
+
 case "${1:-}:${2:-}" in
-	volume:up)
-		wpctl set-mute @DEFAULT_AUDIO_SINK@ 0 2>/dev/null
-		wpctl set-volume -l 1.5 @DEFAULT_AUDIO_SINK@ 5%+ 2>/dev/null ;;
-	volume:down) wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%- 2>/dev/null ;;
-	volume:mute) wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle 2>/dev/null ;;
+	start:|start:*)
+		ensure_wob || exit 0
+		exit 0 ;;
+	volume:up) vol_cmd up ;;
+	volume:down) vol_cmd down ;;
+	volume:mute) vol_cmd mute ;;
 	mic:mute)
-		wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle 2>/dev/null
-		set -- $(vol_state @DEFAULT_AUDIO_SOURCE@)
+		vol_cmd micmute
+		set -- $(vol_state source)
 		if [ "$2" = 1 ]; then show 0 muted; else show "$1"; fi
 		exit 0 ;;
-	brightness:up) brightnessctl -q set +5% 2>/dev/null || brightnessctl set +5% >/dev/null 2>&1 ;;
-	brightness:down) brightnessctl -q -n2 set 5%- 2>/dev/null || brightnessctl set 5%- >/dev/null 2>&1 ;;
+	brightness:up) bl_cmd up ;;
+	brightness:down) bl_cmd down ;;
 	*)
-		echo "usage: vesper-osd volume up|down|mute | mic mute | brightness up|down" >&2
+		echo "usage: vesper-osd start | volume up|down|mute | mic mute | brightness up|down" >&2
 		exit 2 ;;
 esac
 
 case "$1" in
 	volume)
-		set -- $(vol_state)
+		set -- $(vol_state sink)
 		if [ "$2" = 1 ]; then show "$1" muted; else show "$1"; fi ;;
 	brightness)
-		_c=$(brightnessctl get 2>/dev/null); _m=$(brightnessctl max 2>/dev/null)
-		if [ -n "$_c" ] && [ -n "$_m" ] && [ "$_m" -gt 0 ]; then
-			show $(( (_c * 100 + _m / 2) / _m ))
-		fi ;;
+		_p=$(bl_percent) && show "$_p" ;;
 esac
 exit 0

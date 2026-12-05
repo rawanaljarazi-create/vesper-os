@@ -1519,10 +1519,108 @@ ensure_hotswap_getty() {
 	ensure_guest_hotswap_units "$_r"
 }
 
+hotswap_session_uid() {
+	_name=$1
+	if [ -f "$RUNDIR/$_name.hotswap-uid" ]; then
+		tr -d ' \t\n' < "$RUNDIR/$_name.hotswap-uid"
+		return 0
+	fi
+	if [ -n "${DOAS_USER:-}" ]; then
+		id -u "$DOAS_USER" 2>/dev/null && return 0
+	fi
+	if [ -n "${SUDO_USER:-}" ]; then
+		id -u "$SUDO_USER" 2>/dev/null && return 0
+	fi
+	for _d in /run/user/*; do
+		[ -d "$_d" ] || continue
+		_u=$(basename "$_d")
+		[ "$_u" = 0 ] && continue
+		printf '%s\n' "$_u"
+		return 0
+	done
+	return 1
+}
+
+hotswap_close_extra_fds() {
+	# So the restarted greetd does not inherit the supervisor's log/nspawn fds.
+	_list=""
+	for _f in /proc/$$/fd/*; do
+		_n=${_f##*/}
+		case "$_n" in
+			''|*[!0-9]*) continue ;;
+		esac
+		[ "$_n" -ge 3 ] 2>/dev/null || continue
+		_list="$_list $_n"
+	done
+	for _n in $_list; do
+		eval "exec ${_n}>&-" 2>/dev/null || true
+	done
+}
+
+hotswap_kill_session() {
+	_uid=$1
+	[ -n "$_uid" ] && [ "$_uid" != 0 ] || return 0
+	# These often survive `greetd stop` because they were started with setsid
+	# (pipewire*) or as a restart loop (vesper-waybar) or a background OSD.
+	_names="Hyprland start-hyprland waybar vesper-waybar pipewire pipewire-pulse wireplumber wob swaync mako vesper-idle hypridle hyprlock hyprpolkitagent xdg-desktop-portal-hyprland xdg-desktop-portal-wlr xdg-desktop-portal"
+	_n=0
+	while [ "$_n" -lt 2 ]; do
+		for _p in $_names; do
+			pkill -u "$_uid" -x "$_p" 2>/dev/null || true
+		done
+		pkill -u "$_uid" -f '/usr/local/bin/vesper-waybar' 2>/dev/null || true
+		pkill -u "$_uid" -f '/usr/local/bin/vesper-audio' 2>/dev/null || true
+		sleep 0.2
+		_n=$((_n + 1))
+	done
+	for _p in $_names; do
+		pkill -9 -u "$_uid" -x "$_p" 2>/dev/null || true
+	done
+	pkill -9 -u "$_uid" -f '/usr/local/bin/vesper-waybar' 2>/dev/null || true
+}
+
+hotswap_clean_runtime() {
+	_uid=$1
+	[ -n "$_uid" ] && [ "$_uid" != 0 ] || return 0
+	_rd=/run/user/$_uid
+	[ -d "$_rd" ] || return 0
+	rm -f "$_rd/pipewire-0" "$_rd/pipewire-0.lock" \
+		"$_rd/pipewire-1" "$_rd/pipewire-1.lock" \
+		"$_rd/pipewire-pulse-0" "$_rd/pulse/native" "$_rd/pulse/pid" \
+		"$_rd/vesper-osd.fifo" "$_rd/vesper-osd.pid"
+	for _s in "$_rd"/wayland-*; do
+		[ -e "$_s" ] || continue
+		rm -f "$_s"
+	done
+	rm -rf "$_rd/hypr"
+}
+
+hotswap_stop_host_session() {
+	_name=$1
+	_uid=$(hotswap_session_uid "$_name" 2>/dev/null || true)
+	if command -v rc-service >/dev/null 2>&1 && rc-service greetd status >/dev/null 2>&1; then
+		touch "$RUNDIR/$_name.hotswap-greetd"
+		rc-service greetd stop >/dev/null 2>&1 || true
+	fi
+	if [ -n "$_uid" ]; then
+		printf '%s\n' "$_uid" > "$RUNDIR/$_name.hotswap-uid"
+	fi
+	hotswap_kill_session "$_uid"
+	sleep 0.2
+	hotswap_clean_runtime "$_uid"
+}
+
 hotswap_restore() {
 	_name=$1
 	_old=1
 	[ -f "$RUNDIR/$_name.hotswap-origvt" ] && _old=$(cat "$RUNDIR/$_name.hotswap-origvt")
+	_uid=$(hotswap_session_uid "$_name" 2>/dev/null || true)
+	# Reap anything that lingered, and drop stale sockets so the new
+	# session does not share Pulse/Wayland with the previous one.
+	hotswap_kill_session "$_uid"
+	sleep 0.2
+	hotswap_clean_runtime "$_uid"
+	hotswap_close_extra_fds
 	if [ -f "$RUNDIR/$_name.hotswap-greetd" ]; then
 		if command -v rc-service >/dev/null 2>&1; then
 			rc-service greetd start >/dev/null 2>&1 || true
@@ -1530,7 +1628,7 @@ hotswap_restore() {
 		rm -f "$RUNDIR/$_name.hotswap-greetd"
 	fi
 	chvt "$_old" 2>/dev/null || chvt 1 2>/dev/null || true
-	rm -f "$RUNDIR/$_name.hotswap-origvt" "$RUNDIR/$_name.hotswap-vt"
+	rm -f "$RUNDIR/$_name.hotswap-origvt" "$RUNDIR/$_name.hotswap-vt" "$RUNDIR/$_name.hotswap-uid"
 }
 
 # Internal: already detached. Stop greetd, boot the guest on the VT, restore.
@@ -1543,10 +1641,7 @@ cmd_hotswap_supervise() {
 	_pf=$6
 	[ -n "$_name" ] && [ -d "$_root" ] && [ -n "$_vt" ] || die "hotswap-supervise: bad arguments"
 	ensure_hotswap_getty "$_root"
-	if command -v rc-service >/dev/null 2>&1 && rc-service greetd status >/dev/null 2>&1; then
-		touch "$RUNDIR/$_name.hotswap-greetd"
-		rc-service greetd stop >/dev/null 2>&1 || true
-	fi
+	hotswap_stop_host_session "$_name"
 	chvt "$_vt" 2>/dev/null || true
 	# shellcheck disable=SC2086
 	"$NSPAWN" -D "$_root" -M "$_name" --boot --console "/dev/tty$_vt" $_netflag --pid-file "$_pf" \
@@ -1607,6 +1702,13 @@ hotswap_enter() {
 	ensure_rundir
 	printf '%s\n' "$_orig" > "$RUNDIR/$_name.hotswap-origvt"
 	printf '%s\n' "$_vt" > "$RUNDIR/$_name.hotswap-vt"
+	_uid=""
+	if [ -n "${DOAS_USER:-}" ]; then
+		_uid=$(id -u "$DOAS_USER" 2>/dev/null || true)
+	elif [ -n "${SUDO_USER:-}" ]; then
+		_uid=$(id -u "$SUDO_USER" 2>/dev/null || true)
+	fi
+	[ -n "$_uid" ] && printf '%s\n' "$_uid" > "$RUNDIR/$_name.hotswap-uid"
 	# Host escape login on tty2 (Ctrl+Alt+F2).
 	if [ -e /dev/tty2 ] && ! fuser /dev/tty2 >/dev/null 2>&1; then
 		_ag=$(command -v agetty 2>/dev/null || command -v getty 2>/dev/null || true)

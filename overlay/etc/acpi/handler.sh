@@ -34,6 +34,20 @@ button/lid:*:close:*)
 	# so it is not suspended twice and the screen locks first.
 	log 'Lid closed'
 ;;
+# Volume / brightness: some laptops emit only ACPI events (not evdev XF86 keys).
+# vesper-osd forwards these into the graphical session.
+button/volumeup:*|button/volup:*|video/volumeup:*)
+	/usr/local/bin/vesper-osd volume up ;;
+button/volumedown:*|button/voldown:*|video/volumedown:*)
+	/usr/local/bin/vesper-osd volume down ;;
+button/mute:*|button/f20:*|video/mute:*)
+	/usr/local/bin/vesper-osd volume mute ;;
+button/f21:*|video/micmute:*)
+	/usr/local/bin/vesper-osd mic mute ;;
+video/brightnessup:*|video/brightnessUp:*|button/brightnessup:*)
+	/usr/local/bin/vesper-osd brightness up ;;
+video/brightnessdown:*|video/brightnessDown:*|button/brightnessdown:*)
+	/usr/local/bin/vesper-osd brightness down ;;
 esac
 
 exit 0

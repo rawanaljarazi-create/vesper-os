@@ -31,7 +31,6 @@ if command -v swaync >/dev/null 2>&1; then
 		(
 			_log="${XDG_RUNTIME_DIR:-/tmp}/swaync.log"
 			_fails=0
-			sleep 1
 			while [ "$_fails" -lt 5 ]; do
 				_t0=$(date +%s)
 				swaync >>"$_log" 2>&1
@@ -50,6 +49,7 @@ elif command -v mako >/dev/null 2>&1; then
 	pgrep -u "$(id -u)" -x mako >/dev/null 2>&1 || mako >/dev/null 2>&1 &
 fi
 
+/usr/local/bin/vesper-osd start >/dev/null 2>&1 || true
 /usr/local/bin/vesper-nightlight restore >/dev/null 2>&1 || true
 /usr/local/bin/vesper-idle >/dev/null 2>&1 &
 /usr/local/bin/vesper-update-notify >/dev/null 2>&1 &

@@ -1,7 +1,15 @@
 #!/bin/sh
-# Start Waybar once the Hyprland/Wayland session is actually up, and restart
-# it if a module (pulse/tray) crashes during early session bring-up.
+# Start Waybar once the Hyprland/Wayland session is actually up.
+# Wait for pipewire-pulse so the pulseaudio module does not reconnect in a
+# tight loop (that exhausts fds and can segfault the full 4.0 config).
+# Retry the full config a few times with backoff before config-min.jsonc.
 set -eu
+
+# Soft nofile is often 1024; a reconnect storm can exhaust it.
+_soft=$(ulimit -Sn 2>/dev/null || echo 0)
+if [ "${_soft:-0}" -lt 8192 ] 2>/dev/null; then
+	ulimit -n 8192 2>/dev/null || ulimit -n 4096 2>/dev/null || true
+fi
 
 cfg="${XDG_CONFIG_HOME:-$HOME/.config}/waybar/config.jsonc"
 css="${XDG_CONFIG_HOME:-$HOME/.config}/waybar/style.css"
@@ -20,19 +28,60 @@ while [ "$i" -lt 50 ]; do
 	i=$((i + 1))
 	sleep 0.15
 done
-sleep 0.4
 
-log="${XDG_RUNTIME_DIR:-/tmp}/vesper-waybar.log"
-failed=0
+runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+log="${runtime}/vesper-waybar.log"
+
+pulse_ready() {
+	[ -S "$runtime/pulse/native" ] || [ -S "$runtime/pipewire-pulse-0" ]
+}
+
+# vesper-audio is also exec-once; calling it here is idempotent and lets us
+# wait for the Pulse socket before the pulseaudio module starts.
+if [ -x /usr/local/bin/vesper-audio ]; then
+	/usr/local/bin/vesper-audio || true
+fi
+i=0
+while [ "$i" -lt 40 ]; do
+	if pulse_ready; then
+		break
+	fi
+	i=$((i + 1))
+	sleep 0.25
+done
+if pulse_ready; then
+	export PULSE_SERVER="unix:$runtime/pulse/native"
+fi
+
+full_tries=0
+max_full=5
+backoff=1
 while true; do
-	if [ "$failed" -eq 0 ]; then
-		waybar -c "$cfg" -s "$css" >>"$log" 2>&1 || failed=1
+	if [ "$full_tries" -lt "$max_full" ]; then
+		full_tries=$((full_tries + 1))
+		printf '%s\n' "[info] vesper-waybar: starting full config (attempt $full_tries/$max_full)" >>"$log"
+		if waybar -c "$cfg" -s "$css" >>"$log" 2>&1; then
+			# Clean exit (logout / reload): try the full bar again.
+			full_tries=0
+			backoff=1
+		else
+			printf '%s\n' "[info] vesper-waybar: full config exited, retry in ${backoff}s" >>"$log"
+			sleep "$backoff"
+			# Pulse may have appeared after a crash; bind it for the next try.
+			if [ -z "${PULSE_SERVER:-}" ] && pulse_ready; then
+				export PULSE_SERVER="unix:$runtime/pulse/native"
+			fi
+			if [ "$backoff" -lt 8 ]; then
+				backoff=$((backoff * 2))
+			fi
+		fi
 	else
+		printf '%s\n' "[info] vesper-waybar: falling back to config-min.jsonc" >>"$log"
 		if [ -f "$min_cfg" ]; then
 			waybar -c "$min_cfg" -s "$css" >>"$log" 2>&1 || true
 		else
 			waybar -c "$cfg" -s "$css" >>"$log" 2>&1 || true
 		fi
+		sleep 2
 	fi
-	sleep 1
 done

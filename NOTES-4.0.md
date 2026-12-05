@@ -1,5 +1,43 @@
 # VesperOS 4.0 handoff
 
+## 4.0.1 (5 Dec 2026, Asia/Amman)
+
+Published on the beta repo as a normal (non-prerelease) release, `v4.0.1`.
+Not on stable. `ver_lt` already orders 4.0.0 < 4.0.1.
+
+The full 4.0 waybar (and Pulse) was fine on a normal boot. It only crashed
+into `config-min.jsonc` after *leaving* a hotswap container, with
+`shared memfd open() failed: No file descriptors available`, Pulse socket
+errors, `fork(): Out of memory`, and a segfault.
+
+Root cause: `hotswap_restore` only ran `rc-service greetd start`. Stopping
+greetd does not reap session processes started with `setsid` (`pipewire`,
+`pipewire-pulse`, `wireplumber`) or the `vesper-waybar` restart loop and
+the OSD (`wob`). Those kept running against a dead compositor, left stale
+sockets in `/run/user/<uid>` (pulse, pipewire-0, wayland, hypr), and the
+new session then started a second bar/audio stack on top — an fd storm.
+
+Fixes:
+- On hotswap start, stop greetd, then kill the user's leftover session
+  processes (compositor, waybar, PipeWire stack, wob, portals) and remove
+  stale runtime sockets.
+- On restore, do that cleanup again, close the supervisor's extra fds so
+  they are not inherited, then start greetd and switch back to the host VT.
+- `vesper-waybar` raises the soft nofile limit, waits for the Pulse socket,
+  and retries the full config a few times with backoff before `config-min`.
+
+Volume and brightness *levels* already changed; the on-screen wob bar did
+not appear. `vesper-osd` started wob in the background of a short-lived
+key-bind script, so wob was SIGHUP'd when the script exited. After hotswap,
+a leftover wob (or pid file) could also stay bound to the old Wayland
+display. `vesper-osd` now starts wob with `setsid`/`nohup`, relaunches it
+if it is not on the current `WAYLAND_DISPLAY`, and is started with the
+session from `vesper-desktop-start`. Hyprland layer rules keep the `wob`
+namespace above windows. OSD writes to the fifo are non-blocking.
+
+ISO SHA256: `98e0a6b7e107e8bc9affd90f58481346aa7b05fbe08c59807318a86a0a4be521`  `vesperos-4.0.1-x86_64.iso`.
+
+
 ## 4.0.0-beta8 (3 Dec 2026, Asia/Amman)
 
 TTY hotswap login for Fedora and Debian, published on the beta repo as a

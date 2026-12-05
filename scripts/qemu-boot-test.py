@@ -10,7 +10,7 @@ import time
 
 
 def main() -> int:
-    iso = sys.argv[1] if len(sys.argv) > 1 else "/workspace/vesper-os/releases/vesperos-4.0.0-x86_64.iso"
+    iso = sys.argv[1] if len(sys.argv) > 1 else "/workspace/vesper-os/releases/vesperos-4.0.1-x86_64.iso"
     timeout = float(os.environ.get("VESPER_QEMU_TIMEOUT", "240"))
     log_path = sys.argv[2] if len(sys.argv) > 2 else "/workspace/vesper-os/stage/qemu-boot.log"
 
@@ -211,9 +211,9 @@ def main() -> int:
     ok = True
     reasons = []
     block = data.split("VESPEROS_VERIFY_BEGIN", 1)[-1] if "VESPEROS_VERIFY_BEGIN" in data else data
-    if "PRETTY_NAME=" not in data or "VesperOS 4.0.0" not in data:
+    if "PRETTY_NAME=" not in data or "VesperOS 4.0.1" not in data:
         ok = False
-        reasons.append("os-release did not report VesperOS 4.0.0")
+        reasons.append("os-release did not report VesperOS 4.0.1")
     if "HYPR_CONF=ok" not in data:
         ok = False
         reasons.append("Hyprland config not confirmed")

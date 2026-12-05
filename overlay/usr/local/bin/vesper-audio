@@ -98,9 +98,24 @@ prefer_speakers() {
 	return 0
 }
 
+
+wait_pulse() {
+	# waybar's pulseaudio module reconnects aggressively until this exists.
+	_i=0
+	while [ "$_i" -lt 40 ]; do
+		if [ -S "$runtime/pulse/native" ] || [ -S "$runtime/pipewire-pulse-0" ]; then
+			return 0
+		fi
+		_i=$((_i + 1))
+		sleep 0.2
+	done
+	return 1
+}
+
 if running pipewire && [ -S "$runtime/pipewire-0" ]; then
 	start_one wireplumber
 	start_one pipewire-pulse
+	wait_pulse || true
 	prefer_speakers
 	exit 0
 fi
@@ -118,5 +133,6 @@ done
 
 start_one wireplumber
 start_one pipewire-pulse
+wait_pulse || true
 prefer_speakers
 exit 0

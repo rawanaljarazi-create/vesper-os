@@ -28,12 +28,12 @@ See [Releases](https://github.com/rawanaljarazi-create/vesper-os-beta/releases).
 
 ## Current release
 
-**[VesperOS 4.0.0](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.0)**
-(`vesperos-4.0.0-x86_64.iso`, ~680 MiB). 4.0.0 is the final 4.0 release; it
-is published on this beta channel first.
+**[VesperOS 4.0.1](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.1)**
+(`vesperos-4.0.1-x86_64.iso`, ~680 MiB). Published on this beta channel first
+(not on stable).
 
 ```
-12d6603b94e1d39e23d4cdfe589180bdab2cfe661b1c369b5b3732e9ab01fef8  vesperos-4.0.0-x86_64.iso
+98e0a6b7e107e8bc9affd90f58481346aa7b05fbe08c59807318a86a0a4be521  vesperos-4.0.1-x86_64.iso
 ```
 
 Beta testers on any 4.0 preview/beta (or on 3.0.6 with the beta channel):
@@ -45,6 +45,9 @@ doas vesper-update
 ```
 
 ## Changelog
+
+**[4.0.1](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.1)** — After leaving a hotswap container, the host session is fully torn down and started fresh (leftover PipeWire/waybar/OSD processes and stale `/run/user` sockets were surviving `greetd` stop/start and exhausting fds, so the full Waybar crashed into the backup bar). `vesper-waybar` also raises its nofile limit and retries the full config a few times before `config-min`. The volume/brightness OSD now stays visible: wob is started with the session (`setsid`, so it is not killed when the key-bind script exits), restarted if it is bound to a stale Wayland display, and given Hyprland layer rules so it sits above windows.
+
 
 > **Hotswap status (TTY):** Ubuntu works on hardware. Fedora and Debian TTY login are fixed since 4.0.0-beta8. Desktop-mode hotswap is still deferred. If you get stuck, press Ctrl+Alt+F2 and run `doas vesper-ctl container stop <name>`.
 
