@@ -1,5 +1,57 @@
 # VesperOS 4.0 handoff
 
+## 4.0.7 (5 Dec 2026, Asia/Amman)
+
+Built from `VESPER_BUILD=d0660fbc68e7`. Beta ISO (channel beta) and stable ISO
+(channel stable) are the same build; both are version 4.0.7. Stable is published
+as `v4.0.7` on `rawanaljarazi-create/vesper-os`; the beta twin as `v4.0.7` on
+the beta repo. The stable `v4.0.0` release/tag was deleted earlier and is not reused.
+
+**True root cause of "nothing can be clicked" after the night button
+(reproduced in QEMU with real pointer clicks, Hyprland 0.54.3, waybar from the image):**
+`vesper-nightlight` ended every toggle with `pkill -43 -x waybar` (SIGRTMIN+8,
+to refresh the bar module `"signal": 8`). Sending that signal to waybar
+deadlocks its main thread (`wchan=futex_do_wait` for good) and leaves a worker
+thread spinning at 100% CPU. A deadlocked waybar means every bar button is dead:
+Settings, notifications, launcher, power, the night button itself. The same
+signal was sent from the swaync quick-setting, so both click paths froze the bar.
+Control: a fresh waybar answers clicks; after `pkill -43 -x waybar` alone it never
+does. The signal line has been there since the first 4.0 night light, so the
+4.0.6 shader removal could not fix it. The shader was never the cause.
+
+**Why 4.0.6 had no tint:** `wlsunset -t 4000 -T 4000` exits at once with
+"high temp (4000) must be higher than low (4000) temp" (wlsunset 0.4.0). Even
+with valid args, wlsunset's gamma control fails on drivers without a gamma LUT
+("gamma control of output Virtual-1 failed" in QEMU), so it is not reliable.
+
+Fix: (1) `vesper-nightlight` never signals waybar. (2) The waybar module polls
+(`"interval": 2`, no `signal`) and also refreshes after its own click
+(exec-on-event). (3) The tint is the compositor screen shader
+(`/usr/share/vesper/hypr/nightlight.frag`) again, so it works on every GPU.
+Everything else (notify-send) stays detached (`setsid`, no stdin). `wlsunset`
+stays in the image, unused.
+
+Verified in QEMU on the final stable ISO with real clicks: bar night button on
+(shader set, label orange, waybar main thread idle, no busy thread), swaync
+Night light toggle off and on, control center closes on outside click, Settings
+button still opens the Settings window afterwards. `scripts/qemu-vm.py` and
+`scripts/qemu-nightlight-check.sh` are the reusable harness.
+
+Updater (simulated with a wget shim and fixtures): stable-channel 4.0.0
+(`VESPER_BUILD=988e4d42d78c`) sees stable 4.0.7 as "update available"; with only
+3.0.6 published it refuses without downgrading. A beta-channel 4.0.6 runs
+`doas vesper-update --channel stable` (no downgrade message, channel file
+becomes stable) and then sees 4.0.7 as "update available". `update-channel`
+is excluded from the system overlay, so an update never changes the channel.
+
+After updating, restart the bar once (log out and in, or `pkill waybar`; the
+`vesper-waybar` supervisor restarts it). A user copy of
+`~/.config/waybar/config.jsonc` overrides the system one; it is harmless now
+(nothing sends the signal) but only refreshes the night label on click.
+
+Beta ISO SHA256: `259935e55a1454e95afb84bc5166384a3fd6113ce338b7219e15d5b06a068353`  `vesperos-4.0.7-x86_64.iso` (channel beta).
+Stable ISO SHA256: `dbd2c0e9740f45de1178a70b07727c84f9335c323dae5d4e6beed9393ddf9478`  `vesperos-4.0.7-x86_64.iso` (channel stable).
+
 ## 4.0.6 (5 Dec 2026, Asia/Amman)
 
 Published on the beta repo as a normal (non-prerelease) release, `v4.0.6`.

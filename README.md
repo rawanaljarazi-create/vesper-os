@@ -28,12 +28,12 @@ See [Releases](https://github.com/rawanaljarazi-create/vesper-os-beta/releases).
 
 ## Current release
 
-**[VesperOS 4.0.6](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.6)**
-(`vesperos-4.0.6-x86_64.iso`, ~680 MiB). Published on this beta channel first.
-The same build is the first stable **[4.0.0](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v4.0.0)** release (`VESPER_BUILD=988e4d42d78c`).
+**[VesperOS 4.0.7](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.7)**
+(`vesperos-4.0.7-x86_64.iso`, ~680 MiB). Published on this beta channel first.
+The same build is published as stable **[4.0.7](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v4.0.7)** (`VESPER_BUILD=d0660fbc68e7`).
 
 ```
-4962863fd86f3b2f0541cb37cbc6ba156fbe1aaa180c1acb57bc90b3c36603da  vesperos-4.0.6-x86_64.iso
+259935e55a1454e95afb84bc5166384a3fd6113ce338b7219e15d5b06a068353  vesperos-4.0.7-x86_64.iso
 ```
 
 Beta testers on any 4.0 preview/beta (or on 3.0.6 with the beta channel):
@@ -45,6 +45,8 @@ doas vesper-update
 ```
 
 ## Changelog
+
+**[4.0.7](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.7)** — Fixes the night light button freezing the bar. Every toggle sent a real-time signal to Waybar to refresh its module; that signal deadlocks Waybar (its main thread hangs and a thread spins at 100% CPU), so no bar button worked afterwards. Nothing signals Waybar any more: the module polls every 2 seconds and refreshes on click. The night light tint is back (the screen shader again, which works on every GPU; the 4.0.6 `wlsunset` call was invalid and gamma control is not available on all drivers). After updating, log out and in once (or run `pkill waybar`).
 
 **[4.0.6](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.6)** — The night light toggle (Waybar, notification-center quick setting, and Super+Shift+N) no longer freezes the desktop. The old Hyprland screen shader could leave the session unable to accept clicks; night light now uses detached `wlsunset` (gamma only, no surface, no input grab) and clears any leftover shader. The 4.0.5 updater/channel logic is unchanged.
 
