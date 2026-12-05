@@ -2,6 +2,7 @@
 # vesper-look-migrate — VesperOS 4.0 look & feel for existing users.
 # Only configs that are still an unmodified VesperOS default are changed;
 # anything you edited is left alone. Originals are kept as *.pre-4.0.
+# Never touch ~/.config/vesper/wallpaper (the user's Appearance choice).
 #   vesper-look-migrate            all homes (root; first boot after update)
 #   vesper-look-migrate --reset    current user only: adopt the 4.0 defaults
 #                                  even if edited (backup kept)

@@ -1,5 +1,40 @@
 # VesperOS 4.0 handoff
 
+## 4.0.2 (5 Dec 2026, Asia/Amman)
+
+Published on the beta repo as a normal (non-prerelease) release, `v4.0.2`.
+Not on stable. `ver_lt` already orders 4.0.1 < 4.0.2.
+
+The wallpaper chosen in Settings → Appearance (Dusk / Aurora / Contours /
+Glass) did not survive a reboot; the desktop went back to the default.
+
+Root cause: `vesper-wallpaper FILE` already writes `~/.config/vesper/wallpaper`
+and the Hyprland session already calls `vesper-wallpaper` with no argument
+at login. Settings, though, only launched `vesper-wallpaper` when it was
+found on PATH, otherwise it started `swaybg` directly — the image changed
+on the current session and was never saved. After reboot, `vesper-wallpaper`
+found no saved path and applied `/usr/share/vesper/wallpaper.png`. The
+Appearance combo also always opened on "Default (Dusk)", so the UI did not
+show the saved pick.
+
+Fixes:
+- Settings always writes `~/.config/vesper/wallpaper` itself, then calls
+  `/usr/local/bin/vesper-wallpaper` by absolute path.
+- The combo is restored from the saved path.
+- `vesper-wallpaper` writes the path atomically without depending on
+  `readlink -f`. If the saved file is temporarily missing, it tries the
+  same basename under `/usr/share/vesper/wallpapers/` and never deletes or
+  overwrites the saved line unless a new FILE is given.
+- `vesper-desktop-start` also applies the saved wallpaper so it comes back
+  after login and after a hotswap restore even if a user hyprland.conf
+  dropped the exec-once line.
+- `vesper-look-migrate` and `vesper-update` do not write or reset
+  `~/.config/vesper/wallpaper`.
+
+ISO SHA256: `d2862ed364224f6dcaf5e9934f52c976bebd56ff8194a525b696467852b523cf`  `vesperos-4.0.2-x86_64.iso`.
+
+
+
 ## 4.0.1 (5 Dec 2026, Asia/Amman)
 
 Published on the beta repo as a normal (non-prerelease) release, `v4.0.1`.

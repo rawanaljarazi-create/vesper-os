@@ -49,6 +49,7 @@ elif command -v mako >/dev/null 2>&1; then
 	pgrep -u "$(id -u)" -x mako >/dev/null 2>&1 || mako >/dev/null 2>&1 &
 fi
 
+/usr/local/bin/vesper-wallpaper >/dev/null 2>&1 || true
 /usr/local/bin/vesper-osd start >/dev/null 2>&1 || true
 /usr/local/bin/vesper-nightlight restore >/dev/null 2>&1 || true
 /usr/local/bin/vesper-idle >/dev/null 2>&1 &

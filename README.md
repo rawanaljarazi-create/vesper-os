@@ -28,12 +28,12 @@ See [Releases](https://github.com/rawanaljarazi-create/vesper-os-beta/releases).
 
 ## Current release
 
-**[VesperOS 4.0.1](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.1)**
-(`vesperos-4.0.1-x86_64.iso`, ~680 MiB). Published on this beta channel first
+**[VesperOS 4.0.2](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.2)**
+(`vesperos-4.0.2-x86_64.iso`, ~680 MiB). Published on this beta channel first
 (not on stable).
 
 ```
-98e0a6b7e107e8bc9affd90f58481346aa7b05fbe08c59807318a86a0a4be521  vesperos-4.0.1-x86_64.iso
+d2862ed364224f6dcaf5e9934f52c976bebd56ff8194a525b696467852b523cf  vesperos-4.0.2-x86_64.iso
 ```
 
 Beta testers on any 4.0 preview/beta (or on 3.0.6 with the beta channel):
@@ -45,6 +45,8 @@ doas vesper-update
 ```
 
 ## Changelog
+
+**[4.0.2](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.2)** — The wallpaper picked in Settings → Appearance is saved to `~/.config/vesper/wallpaper` and applied by `vesper-wallpaper` at every login (including after a hotswap restore). Previously, Settings could apply the image live via swaybg without writing that file (for example when `/usr/local/bin` was not on PATH), so a reboot fell back to the default Dusk wallpaper. Updates and look-migrate do not overwrite a saved choice.
 
 **[4.0.1](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.1)** — After leaving a hotswap container, the host session is fully torn down and started fresh (leftover PipeWire/waybar/OSD processes and stale `/run/user` sockets were surviving `greetd` stop/start and exhausting fds, so the full Waybar crashed into the backup bar). `vesper-waybar` also raises its nofile limit and retries the full config a few times before `config-min`. The volume/brightness OSD now stays visible: wob is started with the session (`setsid`, so it is not killed when the key-bind script exits), restarted if it is bound to a stale Wayland display, and given Hyprland layer rules so it sits above windows.
 

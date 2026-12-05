@@ -1,22 +1,53 @@
 #!/bin/sh
 # vesper-wallpaper [FILE] — set (and remember) the desktop wallpaper.
 # Without FILE, (re)apply the saved one, or the VesperOS default.
+# The saved choice in ~/.config/vesper/wallpaper is never overwritten
+# unless this command is given a new FILE.
 set -u
 conf="${XDG_CONFIG_HOME:-$HOME/.config}/vesper/wallpaper"
+default=/usr/share/vesper/wallpaper.png
+pack=/usr/share/vesper/wallpapers
+
+abs_path() {
+	# Prefer a realpath/readlink when they exist; never depend on them.
+	if [ -d "$1" ]; then
+		CDPATH= cd -- "$1" 2>/dev/null && pwd
+		return
+	fi
+	_d=$(dirname -- "$1")
+	_b=$(basename -- "$1")
+	_d=$(CDPATH= cd -- "$_d" 2>/dev/null && pwd) || _d=$_d
+	printf '%s/%s\n' "$_d" "$_b"
+}
+
 if [ $# -ge 1 ]; then
 	[ -f "$1" ] || { echo "vesper-wallpaper: no such file: $1" >&2; exit 1; }
 	mkdir -p "$(dirname "$conf")"
-	readlink -f "$1" > "$conf"
+	_abs=$(abs_path "$1")
+	printf '%s\n' "$_abs" > "$conf.tmp.$$" && mv -f "$conf.tmp.$$" "$conf"
 fi
-wp=/usr/share/vesper/wallpaper.png
+
+wp=$default
 if [ -f "$conf" ]; then
-	_c=$(head -n1 "$conf")
-	[ -f "$_c" ] && wp=$_c
+	_c=$(head -n1 "$conf" | tr -d '\r')
+	if [ -n "$_c" ] && [ -f "$_c" ]; then
+		wp=$_c
+	else
+		# Path may have moved after an update; keep the saved line,
+		# but apply a same-basename file from the packaged set.
+		_b=$(basename -- "$_c")
+		if [ -n "$_b" ] && [ -f "$pack/$_b" ]; then
+			wp=$pack/$_b
+		fi
+	fi
 fi
+[ -f "$wp" ] || wp=$default
+
 old=$(pgrep -u "$(id -u)" -x swaybg 2>/dev/null || true)
 swaybg -i "$wp" -m fill >/dev/null 2>&1 &
 if [ -n "$old" ]; then
 	sleep 0.4
+	# shellcheck disable=SC2086
 	kill $old 2>/dev/null || true
 fi
 exit 0
