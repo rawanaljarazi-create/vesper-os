@@ -1,5 +1,35 @@
 # VesperOS 4.0 handoff
 
+## 4.0.4 (5 Dec 2026, Asia/Amman)
+
+Published on the beta repo as a normal (non-prerelease) release, `v4.0.4`.
+Not on stable. `ver_lt` already orders 4.0.3 < 4.0.4.
+
+Super+N did nothing on a 4.0.2/4.0.3 install whose `~/.config/hypr/hyprland.conf`
+was still a pre-4.0 file: it lacked the 4.0 binds (including
+`bind = $mainMod, N, exec, swaync-client -t -sw`) and started `mako`, so a
+manual `swaync` failed with "Could not acquire notification name". The
+hash-based look-migrate missed that file (it was not an unmodified known
+default), and the look-4.0 mark then skipped later rewrites.
+
+`vesper-look-migrate` now runs on every update and first boot for each user
+home and `/etc/skel`. A hyprland.conf is treated as pre-4.0 if it has
+`exec-once` mako/dunst/swaybg, or if it does not source
+`/usr/share/vesper/hypr/hyprland.conf` and has no `swaync-client` bind.
+It is moved to `hyprland.conf.pre-4.0.bak` (timestamped if that name
+exists) and replaced with the thin 4.0 default; the update log prints the
+backup path. Pre-4.0 Waybar, Fuzzel, Foot, wob, and Mako configs are
+backed up the same way (user copies retired so `/etc/xdg` applies). Already-4.0
+configs are never touched. `~/.config/vesper/wallpaper` is not written.
+
+`vesper-desktop-start` runs `pkill -x mako` and `pkill -x dunst` for the
+current user before starting swaync. The packaged Hyprland config does
+not start mako.
+
+ISO SHA256: `cddf98173387c3ed5b7c244ffe95eab11687b3b0d0680c6dffe0a594d7218b3b`  `vesperos-4.0.4-x86_64.iso`.
+
+
+
 ## 4.0.3 (5 Dec 2026, Asia/Amman)
 
 Published on the beta repo as a normal (non-prerelease) release, `v4.0.3`.

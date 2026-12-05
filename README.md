@@ -28,12 +28,12 @@ See [Releases](https://github.com/rawanaljarazi-create/vesper-os-beta/releases).
 
 ## Current release
 
-**[VesperOS 4.0.3](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.3)**
-(`vesperos-4.0.3-x86_64.iso`, ~680 MiB). Published on this beta channel first
+**[VesperOS 4.0.4](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.4)**
+(`vesperos-4.0.4-x86_64.iso`, ~680 MiB). Published on this beta channel first
 (not on stable).
 
 ```
-9ba281dabf894f2a974d4c052b881773e5759435e3445f6eff4d6f89a89c5823  vesperos-4.0.3-x86_64.iso
+cddf98173387c3ed5b7c244ffe95eab11687b3b0d0680c6dffe0a594d7218b3b  vesperos-4.0.4-x86_64.iso
 ```
 
 Beta testers on any 4.0 preview/beta (or on 3.0.6 with the beta channel):
@@ -45,6 +45,8 @@ doas vesper-update
 ```
 
 ## Changelog
+
+**[4.0.4](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.4)** — Pre-4.0 user configs are now migrated automatically on `vesper-update` and first boot (not just when a file still matches an old default hash). A leftover Hyprland config that started `mako` or `swaybg`, or that lacked the 4.0 binds such as Super+N for the notification center, is backed up as `*.pre-4.0.bak` and replaced with the 4.0 default. The same backup-and-replace applies to pre-4.0 Waybar, Fuzzel, Foot, wob, and Mako configs. Configs already on 4.0 are left alone. `vesper-desktop-start` also stops `mako`/`dunst` before starting swaync so Super+N works after the first login.
 
 **[4.0.3](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.3)** — A leftover `exec-once = swaybg ...` line in a user's Hyprland config (from an older release) could start after login and cover the wallpaper saved in Settings. On update and first boot, that line is replaced with `exec-once = /usr/local/bin/vesper-wallpaper` (or dropped if that command is already present). The saved wallpaper is also re-applied a couple of seconds into the session.
 

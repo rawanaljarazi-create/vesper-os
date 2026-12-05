@@ -23,6 +23,11 @@ if ! hw_gl || [ "${VESPER_SAFE:-}" = 1 ]; then
 	export GSK_RENDERER=cairo
 fi
 
+# A leftover pre-4.0 exec-once may have started mako or dunst; they hold
+# the notification bus name and block swaync (and Super+N).
+pkill -u "$(id -u)" -x mako 2>/dev/null || true
+pkill -u "$(id -u)" -x dunst 2>/dev/null || true
+
 if command -v swaync >/dev/null 2>&1; then
 	# Keep the notification center running: restart it if it exits, but give
 	# up after 5 quick failures in a row (each under 30 s) so a broken setup

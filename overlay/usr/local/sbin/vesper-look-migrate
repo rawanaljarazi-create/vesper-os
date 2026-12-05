@@ -1,70 +1,65 @@
 #!/bin/sh
-# vesper-look-migrate — VesperOS 4.0 look & feel for existing users.
-# Only configs that are still an unmodified VesperOS default are changed;
-# anything you edited is left alone. Originals are kept as *.pre-4.0.
+# vesper-look-migrate — bring pre-4.0 user configs up to the 4.0 look.
+# Run on every update and first boot, for every user home and /etc/skel.
+# Pre-4.0 files are moved to *.pre-4.0.bak (timestamped if that name exists)
+# and the 4.0 default is installed (or the user copy is retired so /etc/xdg
+# applies). Configs already on 4.0 are never touched.
 # Never touch ~/.config/vesper/wallpaper (the user's Appearance choice).
-#   vesper-look-migrate            all homes (root; first boot after update)
-#   vesper-look-migrate --reset    current user only: adopt the 4.0 defaults
-#                                  even if edited (backup kept)
+#   vesper-look-migrate            all homes (root)
+#   vesper-look-migrate --reset    current user only: adopt 4.0 defaults
+#                                  even if already on 4.0 (backup kept)
 set -u
 
-HYPR_DEFAULTS="752f9db5029db5372ca0a75575c5c4d73270edbc931810b6597d030d71f6f954 9397cd08b66c5b05c028464af6ded2fd7c02d6144a175dc42d06a0218c9a52c1 ca05098842cbea6d89e566d312c251b0d1d5c7a77eb3080dc5181784ecb03c0f cbba4376898843c46235547df50db219a768c7f18b0fcb76492d6dab55328641 f8111923b56b49d8c5c6247b5a6865ceb2267629cc1e1ed06420cc00c7c114ed "
-WAYBAR_CFG_DEFAULTS="0d48eb9ecaac51f0eaf915b0f8efd54c030211c30e9f9d75e7fa1480db586b08 bae50f06396a76970afc834ae537e8b380d1647520685331c70fbc4b764d1164 d57f79d96d31c8bbcdcd46e949ebf36001fbaf7685515746752b6511e2af4a89 f7f1f6e88175a4fc1994715b7136df1bc9359d93f46e0c57b6d1e8e4ae2b53a2 "
-WAYBAR_CSS_DEFAULTS="1cea1a3bc77b8feda9a472d977fcc7a4c24a998643847e70143f862fb0673fac b43cbbcc316486631cb31a37086c658f8c47c0c97dfd4d73af253914ff68646a "
-FUZZEL_DEFAULTS="56993360c2d30e3f838e7828fd3b83f123e1c2aa2a0d5c78cedc299f2dc24d2c 922d410614724ae32e8c0703fa22c4650faea51461ae20cd4b74990bda082088"
-MARK=/var/lib/vesper/look-4.0.done
-
-norm_hash() {
-	grep -v '^[[:space:]]*#' "$1" 2>/dev/null | grep -v '^[[:space:]]*//' \
-		| sed 's/[[:space:]]*$//' | grep -v '^$' | sha256sum | cut -c1-64
-}
-is_default() {
-	# is_default FILE "HASHES"
-	[ -f "$1" ] || return 1
-	_h=$(norm_hash "$1")
-	for _d in $2; do [ "$_h" = "$_d" ] && return 0; done
-	return 1
-}
 owner_of() { stat -c '%u:%g' "$1" 2>/dev/null || echo 0:0; }
 
-# Replace leftover "exec-once = swaybg ..." (older releases) with
-# vesper-wallpaper so a saved ~/.config/vesper/wallpaper is not covered.
-# If a vesper-wallpaper exec-once is already present, just drop the swaybg line.
-# Idempotent; files without a matching line are left untouched.
-fix_swaybg_exec() {
-	_home=$1
-	[ -d "$_home/.config/hypr" ] || return 0
-	for _f in "$_home/.config/hypr/"*.conf; do
-		[ -f "$_f" ] || continue
-		grep -Eq '^[[:space:]]*exec-once[[:space:]]*=[[:space:]]*swaybg[[:space:]]' "$_f" || continue
-		_has_wp=0
-		if grep -Eq '^[[:space:]]*exec-once[[:space:]]*=[[:space:]]*(/usr/local/bin/)?vesper-wallpaper([[:space:]]|$)' "$_f"; then
-			_has_wp=1
-		fi
-		_tmp="$_f.tmp.$$"
-		_own=$(owner_of "$_f")
-		_mode=$(stat -c '%a' "$_f" 2>/dev/null || echo 644)
-		awk -v has_wp="$_has_wp" '
-			BEGIN { done = (has_wp == 1) }
-			/^[[:space:]]*exec-once[[:space:]]*=[[:space:]]*swaybg[[:space:]]/ {
-				if (!done) {
-					print "exec-once = /usr/local/bin/vesper-wallpaper"
-					done = 1
-				}
-				next
-			}
-			{ print }
-		' "$_f" > "$_tmp" || { rm -f "$_tmp"; continue; }
-		mv -f "$_tmp" "$_f"
-		chown "$_own" "$_f" 2>/dev/null || true
-		chmod "$_mode" "$_f" 2>/dev/null || true
-	done
+home_owner() {
+	if [ -f "$1/.config/hypr/hyprland.conf" ]; then
+		owner_of "$1/.config/hypr/hyprland.conf"
+	else
+		owner_of "$1"
+	fi
 }
 
-write_thin_hypr() {
+# Move FILE aside. Prints the backup path on stdout (and a notice on stderr
+# so vesper-update shows it). Returns 0 if moved.
+backup_file() {
+	_src=$1
+	[ -e "$_src" ] || return 1
+	_bak="${_src}.pre-4.0.bak"
+	if [ -e "$_bak" ]; then
+		_bak="${_src}.pre-4.0.bak.$(date +%Y%m%d-%H%M%S)"
+	fi
+	mv -f "$_src" "$_bak" || return 1
+	echo "  backed up $_src -> $_bak"
+}
+
+# True if this hyprland.conf already is the 4.0 thin file (sources the
+# system default and does not start a leftover pre-4.0 daemon).
+hypr_is_4_0() {
 	_f=$1
-	_own=$(owner_of "$_f")
-	cp -a "$_f" "$_f.pre-4.0" 2>/dev/null || true
+	[ -f "$_f" ] || return 1
+	grep -qE '^[[:space:]]*source[[:space:]]*=[[:space:]]*/usr/share/vesper/hypr/hyprland.conf' "$_f" || return 1
+	if grep -qE '^[[:space:]]*exec-once[[:space:]]*=[[:space:]]*(mako|dunst|swaybg)([[:space:]]|$)' "$_f"; then
+		return 1
+	fi
+	return 0
+}
+
+# Pre-4.0: leftover mako/dunst/swaybg, or no 4.0 source and no swaync bind.
+hypr_is_pre_4_0() {
+	_f=$1
+	[ -f "$_f" ] || return 1
+	hypr_is_4_0 "$_f" && return 1
+	grep -qE '^[[:space:]]*exec-once[[:space:]]*=[[:space:]]*(mako|dunst|swaybg)([[:space:]]|$)' "$_f" && return 0
+	grep -qE '^[[:space:]]*source[[:space:]]*=[[:space:]]*/usr/share/vesper/hypr/hyprland.conf' "$_f" && return 1
+	grep -qE 'swaync-client' "$_f" && return 1
+	return 0
+}
+
+install_thin_hypr() {
+	_f=$1
+	_own=$2
+	mkdir -p "$(dirname "$_f")"
 	cat > "$_f" <<'HYPR'
 # VesperOS 4.0 — your Hyprland config
 # The VesperOS defaults (look, animations, keys) come from this file and
@@ -75,64 +70,86 @@ source = /usr/share/vesper/hypr/hyprland.conf
 # Example:  bind = SUPER, M, exec, firefox
 HYPR
 	chown "$_own" "$_f" 2>/dev/null || true
+	chmod 644 "$_f" 2>/dev/null || true
+	echo "  installed 4.0 Hyprland config at $_f"
 }
 
-retire() {
-	# Move a default file aside so the system default (/etc/xdg) applies.
-	[ -f "$1" ] || return 0
-	mv -f "$1" "$1.pre-4.0" 2>/dev/null || true
+# Retire a pre-4.0 user copy so the packaged /etc/xdg (or share) default applies.
+retire_if_pre() {
+	_f=$1
+	_force=$2
+	_is_4=$3
+	[ -f "$_f" ] || return 0
+	if [ "$_force" = 1 ] || ! $_is_4 "$_f"; then
+		# --reset retires even a 4.0 copy. Otherwise only pre-4.0.
+		if [ "$_force" != 1 ] && $_is_4 "$_f"; then
+			return 0
+		fi
+		backup_file "$_f"
+	fi
+}
+
+waybar_cfg_is_4_0() {
+	[ -f "$1" ] && grep -qE 'VesperOS 4\.0|swaync-client|custom/notifications' "$1"
+}
+waybar_css_is_4_0() {
+	[ -f "$1" ] && grep -qE 'VesperOS 4\.0|rgba\(20, *26, *32' "$1"
+}
+fuzzel_is_4_0() {
+	[ -f "$1" ] && grep -qE '141a20f2|7dd3fcff' "$1"
+}
+foot_is_4_0() {
+	[ -f "$1" ] && grep -qE 'background=0c1117' "$1" && grep -qE 'regular4=7dd3fc' "$1"
+}
+wob_is_4_0() {
+	# Packaged default lives in /usr/share/vesper/wob.ini; a user copy is
+	# 4.0 if it mentions the evening bar colors used there.
+	[ -f "$1" ] && grep -qE '7dd3fc|141a20' "$1"
 }
 
 migrate_home() {
 	_home=$1
 	_force=${2:-0}
-	fix_swaybg_exec "$_home"
+	_own=$(home_owner "$_home")
 	_hc="$_home/.config/hypr/hyprland.conf"
-	if [ -f "$_hc" ] && ! grep -q '^source *= */usr/share/vesper/hypr/hyprland.conf' "$_hc"; then
-		if [ "$_force" = 1 ] || is_default "$_hc" "$HYPR_DEFAULTS"; then
-			write_thin_hypr "$_hc"
-			echo "  $_hc -> 4.0 defaults (old copy: hyprland.conf.pre-4.0)"
+	if [ -f "$_hc" ]; then
+		if [ "$_force" = 1 ] || hypr_is_pre_4_0 "$_hc"; then
+			if [ "$_force" = 1 ] || ! hypr_is_4_0 "$_hc"; then
+				backup_file "$_hc"
+				install_thin_hypr "$_hc" "$_own"
+			fi
 		fi
+	elif [ "$_force" = 1 ]; then
+		install_thin_hypr "$_hc" "$_own"
 	fi
-	_wc="$_home/.config/waybar/config.jsonc"
-	_ws="$_home/.config/waybar/style.css"
-	if [ "$_force" = 1 ] || is_default "$_wc" "$WAYBAR_CFG_DEFAULTS"; then
-		[ -f "$_wc" ] && { retire "$_wc"; echo "  $_wc -> system default"; }
-	fi
-	if [ "$_force" = 1 ] || is_default "$_ws" "$WAYBAR_CSS_DEFAULTS"; then
-		[ -f "$_ws" ] && { retire "$_ws"; echo "  $_ws -> system default"; }
-	fi
-	_fz="$_home/.config/fuzzel/fuzzel.ini"
-	if [ "$_force" = 1 ] || is_default "$_fz" "$FUZZEL_DEFAULTS"; then
-		[ -f "$_fz" ] && { retire "$_fz"; echo "  $_fz -> system default"; }
+
+	retire_if_pre "$_home/.config/waybar/config.jsonc" "$_force" waybar_cfg_is_4_0
+	retire_if_pre "$_home/.config/waybar/style.css" "$_force" waybar_css_is_4_0
+	retire_if_pre "$_home/.config/fuzzel/fuzzel.ini" "$_force" fuzzel_is_4_0
+	retire_if_pre "$_home/.config/foot/foot.ini" "$_force" foot_is_4_0
+	retire_if_pre "$_home/.config/wob/wob.ini" "$_force" wob_is_4_0
+	retire_if_pre "$_home/.config/wob.ini" "$_force" wob_is_4_0
+	# mako is not the 4.0 notification daemon; move a leftover config aside.
+	if [ -f "$_home/.config/mako/config" ]; then
+		backup_file "$_home/.config/mako/config"
 	fi
 	return 0
 }
 
 if [ "${1:-}" = "--reset" ]; then
-	migrate_home "$HOME" 1
+	migrate_home "${HOME:?}" 1
 	echo "Done. Log out and back in (or run: hyprctl reload) to see the 4.0 look."
 	exit 0
 fi
 
 [ "$(id -u)" -eq 0 ] || { echo "run as root, or use --reset for your own account" >&2; exit 1; }
-_fix_homes() {
-	for _home in /home/* /root /etc/skel; do
-		[ -d "$_home" ] || continue
-		fix_swaybg_exec "$_home"
-	done
-}
-# The look-4.0 mark skips the one-shot default-config rewrite, but leftover
-# swaybg exec-once lines must still be fixed on every update / first boot.
-if [ -f "$MARK" ] && [ "${1:-}" != "--again" ]; then
-	_fix_homes
-	exit 0
-fi
-for _home in /home/* /root; do
-	[ -d "$_home/.config" ] || continue
+for _home in /home/* /root /etc/skel; do
+	[ -d "$_home" ] || continue
+	[ -d "$_home/.config" ] || [ "$_home" = /etc/skel ] || continue
 	migrate_home "$_home" 0
 done
-_fix_homes
-mkdir -p "$(dirname "$MARK")"
-date > "$MARK" 2>/dev/null || true
+# Keep the mark for older hooks, but do not skip work because of it:
+# this rewrite is idempotent and must run on every update / first boot.
+mkdir -p /var/lib/vesper
+date > /var/lib/vesper/look-4.0.done 2>/dev/null || true
 exit 0
