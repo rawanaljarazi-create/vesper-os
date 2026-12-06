@@ -4,7 +4,7 @@
 # without repartitioning, formatting, or touching user data.
 set -eu
 
-SCRIPT_VERSION="4.0.7"
+SCRIPT_VERSION="4.0.8"
 STABLE_REPO="rawanaljarazi-create/vesper-os"
 BETA_REPO="rawanaljarazi-create/vesper-os-beta"
 CHANNEL_FILE="${VESPER_UPDATE_CHANNEL_FILE:-/etc/vesper/update-channel}"
@@ -225,7 +225,7 @@ ver_pre_num() {
 }
 
 # Return 0 if $1 is older than $2 (leading v ignored).
-# 4.0.0-preview1 < 4.0.0-beta2 < ... < 4.0.0-beta8 < 4.0.0 < 4.0.1 < 4.0.2 < 4.0.3 < 4.0.4 < 4.0.5 < 4.0.6 < 4.0.7
+# 4.0.0-preview1 < 4.0.0-beta2 < ... < 4.0.0-beta8 < 4.0.0 < 4.0.1 < 4.0.2 < 4.0.3 < 4.0.4 < 4.0.5 < 4.0.6 < 4.0.7 < 4.0.8
 ver_lt() {
 	_a=$(norm_ver "$1")
 	_b=$(norm_ver "$2")
@@ -800,7 +800,10 @@ migrate_to_current() {
 		for _s in bluetooth vesper-power-profiles; do
 			[ -x /etc/init.d/$_s ] && rc-update add $_s default 2>/dev/null || true
 		done
+		# 4.0.8: remember brightness across reboots (boot runlevel, saves at shutdown).
+		[ -x /etc/init.d/vesper-backlight ] && rc-update add vesper-backlight boot 2>/dev/null || true
 	fi
+	[ -x /usr/local/sbin/vesper-backlight ] && /usr/local/sbin/vesper-backlight fix || true
 	if [ -x /usr/local/sbin/vesper-look-migrate ]; then
 		log "applying the 4.0 look to unmodified default configs"
 		/usr/local/sbin/vesper-look-migrate || true

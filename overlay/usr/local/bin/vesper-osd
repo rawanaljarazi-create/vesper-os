@@ -205,6 +205,11 @@ bl_cmd() {
 		up) brightnessctl -q -d "$_dev" set +5% >/dev/null 2>&1 && return 0 ;;
 		down) brightnessctl -q -n2 -d "$_dev" set 5%- >/dev/null 2>&1 && return 0 ;;
 	esac
+	# Permissions or a read-only /sys: the root helper fixes both (doas rule
+	# for the video group, no password).
+	if command -v doas >/dev/null 2>&1 && doas -n /usr/local/sbin/vesper-backlight step "$1" >/dev/null 2>&1; then
+		return 0
+	fi
 	_f=/sys/class/backlight/$_dev/brightness
 	_m=$(cat /sys/class/backlight/$_dev/max_brightness 2>/dev/null) || return 1
 	_c=$(cat "$_f" 2>/dev/null) || return 1

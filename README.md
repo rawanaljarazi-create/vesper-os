@@ -15,7 +15,7 @@ A custom **Alpine Linux** live (and installable) system with a clean, minimal
 - Default user: `vesper` / `vesper` (root is also `vesper`)
 - Hostname: `vesper` — timezone defaults to **Asia/Amman** (configurable during install)
 - Hardware support: `amdgpu` + Mesa, AMD microcode (`/boot/amd-ucode.img`), and Realtek Wi-Fi/BT firmware included out of the box
-- Current release: **[VesperOS 4.0.7](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v4.0.7)** (hybrid BIOS+UEFI x86_64 ISO, ~680 MiB). The previous stable release, [3.0.6](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.6), remains available.
+- Current release: **[VesperOS 4.0.8](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v4.0.8)** (hybrid BIOS+UEFI x86_64 ISO, ~680 MiB). The previous stable release, [3.0.6](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.6), remains available.
 
 ## System requirements
 
@@ -40,15 +40,14 @@ A custom **Alpine Linux** live (and installable) system with a clean, minimal
 
 ## Flash the ISO to a USB stick
 
-Download **[VesperOS 4.0.7](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v4.0.7)**
-(`vesperos-4.0.7-x86_64.iso`, ~680 MiB) and its SHA256 checksum. SHA256:
+Download **[VesperOS 4.0.8](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v4.0.8)**
+(`vesperos-4.0.8-x86_64.iso`, ~680 MiB) and its SHA256 checksum. SHA256:
 
 ```
-dbd2c0e9740f45de1178a70b07727c84f9335c323dae5d4e6beed9393ddf9478  vesperos-4.0.7-x86_64.iso
+27ec6517fe14700f030693bd7c766ff15cd2e36c0c007c258860311f448cd755  vesperos-4.0.8-x86_64.iso
 ```
 
-Verify with `sha256sum -c vesperos-4.0.7-x86_64.iso.sha256`. This is the first
-stable 4.x release. It is the same build as beta 4.0.7 (`VESPER_BUILD=d0660fbc68e7`).
+Verify with `sha256sum -c vesperos-4.0.8-x86_64.iso.sha256`. It is the same build as beta 4.0.8 (`VESPER_BUILD=f090a4efa50c`).
 Newer builds appear under
 [Releases](https://github.com/rawanaljarazi-create/vesper-os/releases).
 The previous stable ISO, [3.0.6](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.6), remains available.
@@ -266,6 +265,8 @@ stage/       temporary rootfs / squashfs (safe to delete after a build)
 ```
 
 ## Changelog
+
+**[4.0.8](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v4.0.8)** — Brightness keys keep working after a container hotswap, and brightness is remembered across reboots. Starting a container on the host network used to make the host's `/sys` read-only until reboot, so brightness writes failed (volume still worked). A new `vesper-backlight` service restores the saved brightness at boot (never below 5%), saves it at shutdown and on hotswap, and re-enables a read-only `/sys`. The update turns it on automatically.
 
 **[4.0.7](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v4.0.7)** — First stable 4.x (same build as beta 4.0.7, `VESPER_BUILD=d0660fbc68e7`). New look, notification center, OSD, night light, Bluetooth audio, suspend/hibernate, power profiles, update notifications, GUI/dual-boot installer, containers (TTY hotswap), and rollback. Includes the night light fix: the button used to deadlock Waybar (a refresh signal hung its main thread), so nothing in the bar could be clicked afterwards. Waybar is no longer signalled, and the tint is a compositor shader that works on every GPU.
 

@@ -427,8 +427,14 @@ setup_guest_proc_sys() {
 		fi
 	done
 	# Read-only sysfs; never fall back to a writable host /sys.
-	if mount -t sysfs -o nosuid,noexec,nodev,ro sysfs "$ROOT/sys" 2>/dev/null; then
-		mount -o remount,ro,nosuid,noexec,nodev "$ROOT/sys" 2>/dev/null || true
+	# sysfs mounts in one network namespace share ONE superblock. With the
+	# host network a plain `mount -o remount,ro` flips that superblock and the
+	# HOST's /sys goes read-only too (brightness, rfkill, power profiles all
+	# fail with EROFS until reboot). Make only this mount read-only: bind remount.
+	if mount -t sysfs -o nosuid,noexec,nodev sysfs "$ROOT/sys" 2>/dev/null; then
+		mount -o remount,bind,ro,nosuid,noexec,nodev "$ROOT/sys" 2>/dev/null \
+			|| umount "$ROOT/sys" 2>/dev/null \
+			|| true
 	else
 		mount -t tmpfs -o mode=0555,nosuid,noexec,nodev tmpfs "$ROOT/sys" 2>/dev/null || true
 	fi

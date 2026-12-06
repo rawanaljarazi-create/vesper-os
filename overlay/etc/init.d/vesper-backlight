@@ -1,0 +1,23 @@
+#!/sbin/openrc-run
+# VesperOS: remember the panel brightness across reboots and keep the
+# backlight writable for the video group (OpenRC; no systemd on the host).
+#   start  (boot):     fix permissions, restore /var/lib/vesper/backlight (min 5%)
+#   stop   (shutdown): save brightness
+description="Save and restore panel brightness"
+
+depend() {
+	need localmount
+	after udev udev-trigger modules
+}
+
+start() {
+	ebegin "Restoring backlight"
+	/usr/local/sbin/vesper-backlight restore
+	eend 0
+}
+
+stop() {
+	ebegin "Saving backlight"
+	/usr/local/sbin/vesper-backlight save
+	eend 0
+}

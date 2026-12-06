@@ -1,5 +1,55 @@
 # VesperOS 4.0 handoff
 
+## 4.0.8 (6 Dec 2026, Asia/Amman)
+
+Build `VESPER_BUILD=f090a4efa50c`; beta and stable ISOs are the same build, both
+version 4.0.8 (channel stamped differently). Fixes only the two brightness bugs.
+
+**Root cause of brightness keys dying after a hotswap (reproduced in QEMU):**
+`vesper-nspawn` mounted a fresh sysfs in the guest and ran
+`mount -o remount,ro` on it. sysfs mounts in one network namespace share a
+single superblock, and containers use the host network by default, so that
+remount made the **host's** `/sys` read-only, and it stayed read-only after the
+container exited. Every write to `/sys/class/backlight/*/brightness` then failed
+with EROFS, even for root. Volume (PipeWire) and the wob OSD never touch sysfs,
+so they kept working. Evidence: old `vesper-nspawn` with a minimal rootfs left
+the VM's `/sys` as `sysfs /sys sysfs ro`; the new one leaves it `rw` while the
+guest still sees it read-only. Any host-network container start did this, not
+only hotswap. It was not udev/systemd group changes, video group loss, acpid or
+brightnessctl: the container's udevd is masked and sysfs was read-only anyway.
+
+Fix:
+- `vesper-nspawn`: mount sysfs normally and make only that mount read-only
+  (`mount -o remount,bind,ro`), never the shared superblock.
+- New `/usr/local/sbin/vesper-backlight` (`fix|save|restore|step|status`): remounts
+  `/sys` rw if a 4.0.7 container left it read-only, re-applies `video` g+w on
+  the brightness files, saves/restores brightness in `/var/lib/vesper/backlight`
+  (percent-based, never below 5% so the screen is not black).
+- New OpenRC service `vesper-backlight` (boot runlevel): restore at boot, save at
+  shutdown. `/etc/local.d/vesper-backlight.start` is a late-boot retry for panels
+  that appear late.
+- Hotswap: save brightness when the host session is stopped; on leave run
+  `fix` then `restore` before greetd restarts.
+- `vesper-osd` brightness keys fall back to `doas -n vesper-backlight step`
+  (new `/etc/doas.d/vesper-backlight.conf`, group `video`, that one helper only).
+- Existing installs: the first-boot hook `/etc/local.d/vesper-4.start` (runs even
+  when the older updater did the update) enables and starts the service and heals
+  `/sys`; `vesper-update` (4.0.8+) does the same during an update.
+
+Tests (QEMU VM on the 4.0.7 ISO, plus unit tests): fake-sysfs unit test
+`scripts/test-vesper-backlight.sh` (restore, percent kept when max changes,
+5% clamp, black-screen raise, step up/down, state kept when device is gone);
+in the VM, the first-boot hook added the service to the boot runlevel and started
+it (idempotent on a second run), OpenRC stop/start (save/restore) ran, and
+`vesper-backlight fix` healed a read-only `/sys`. The VM has no backlight device,
+so real panel writes are untested on hardware.
+
+Not saved on every key press (only at shutdown and hotswap enter): a hard power
+loss loses the last change. The service never saves from a read-only state.
+
+Beta ISO SHA256: `0ad791b5708da792eb349b325a956cb2033542544d17b74ecda17e4febf92bf8`  `vesperos-4.0.8-x86_64.iso` (channel beta).
+Stable ISO SHA256: `27ec6517fe14700f030693bd7c766ff15cd2e36c0c007c258860311f448cd755`  `vesperos-4.0.8-x86_64.iso` (channel stable).
+
 ## 4.0.7 (5 Dec 2026, Asia/Amman)
 
 Built from `VESPER_BUILD=d0660fbc68e7`. Beta ISO (channel beta) and stable ISO

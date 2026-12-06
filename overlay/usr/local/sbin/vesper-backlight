@@ -1,0 +1,135 @@
+#!/bin/sh
+# vesper-backlight — keep the panel backlight usable and remembered (root).
+#   vesper-backlight fix            make /sys writable again, video group g+w on brightness files
+#   vesper-backlight save           remember brightness in /var/lib/vesper/backlight
+#   vesper-backlight restore        fix, then re-apply the remembered brightness (never below 5%)
+#   vesper-backlight step up|down   +/-5% on the first panel (used by vesper-osd through doas)
+#   vesper-backlight status
+# Run by the OpenRC service vesper-backlight (boot: restore, shutdown: save),
+# by vesper-container on hotswap enter (save) and leave (fix + restore), and by
+# the first-boot hook after an update. No systemd on the host.
+set -u
+SYS=${VESPER_SYSFS_ROOT:-/sys}
+STATE=${VESPER_BL_STATE:-/var/lib/vesper/backlight}
+MARK=${VESPER_BL_MARK:-/run/vesper-backlight.restored}
+MINPCT=5
+
+devices() {
+	for _d in "$SYS"/class/backlight/*; do
+		[ -f "$_d/brightness" ] && [ -f "$_d/max_brightness" ] && printf '%s\n' "$_d"
+	done
+}
+
+rd() { read -r _v < "$1" 2>/dev/null && printf '%s\n' "$_v"; }
+
+# A container that remounted the shared sysfs superblock read-only (the 4.0.8
+# bug) leaves the HOST /sys read-only, so every brightness write fails.
+fix_sysfs_rw() {
+	[ -z "${VESPER_SYSFS_ROOT:-}" ] || return 0
+	if grep -q '^sysfs /sys sysfs ro[ ,]' /proc/mounts 2>/dev/null; then
+		mount -o remount,rw /sys 2>/dev/null || true
+	fi
+}
+
+do_fix() {
+	fix_sysfs_rw
+	for _f in "$SYS"/class/backlight/*/brightness "$SYS"/class/leds/*kbd_backlight*/brightness; do
+		[ -e "$_f" ] || continue
+		chgrp video "$_f" 2>/dev/null || true
+		chmod g+w "$_f" 2>/dev/null || true
+	done
+	return 0
+}
+
+do_save() {
+	_tmp=$STATE.tmp.$$
+	mkdir -p "$(dirname "$STATE")" 2>/dev/null || return 0
+	: > "$_tmp" || return 0
+	_n=0
+	for _d in $(devices); do
+		_c=$(rd "$_d/brightness") || continue
+		_m=$(rd "$_d/max_brightness") || continue
+		case "$_c$_m" in *[!0-9]*|'') continue ;; esac
+		[ "$_m" -gt 0 ] || continue
+		printf '%s %s %s\n' "$(basename "$_d")" "$_c" "$_m" >> "$_tmp"
+		_n=$((_n + 1))
+	done
+	# Keep the previous state if nothing could be read (device already gone).
+	if [ "$_n" -gt 0 ]; then
+		chmod 0644 "$_tmp" 2>/dev/null || true
+		mv -f "$_tmp" "$STATE"
+	else
+		rm -f "$_tmp"
+	fi
+	return 0
+}
+
+write_level() {
+	printf '%s\n' "$2" > "$1/brightness" 2>/dev/null
+}
+
+do_restore() {
+	do_fix
+	_applied=0
+	for _d in $(devices); do
+		_name=$(basename "$_d")
+		_max=$(rd "$_d/max_brightness") || continue
+		_cur=$(rd "$_d/brightness") || continue
+		case "$_max$_cur" in *[!0-9]*|'') continue ;; esac
+		[ "$_max" -gt 0 ] || continue
+		_min=$((_max * MINPCT / 100))
+		[ "$_min" -ge 1 ] || _min=1
+		_new=$_cur
+		if [ -f "$STATE" ]; then
+			while read -r _sn _sr _sm; do
+				[ "$_sn" = "$_name" ] || continue
+				case "$_sr$_sm" in *[!0-9]*|'') continue ;; esac
+				[ "$_sm" -gt 0 ] || continue
+				# Keep the percentage, not the raw value (max can differ per kernel).
+				_new=$(( (_sr * _max + _sm / 2) / _sm ))
+			done < "$STATE"
+		fi
+		[ "$_new" -ge "$_min" ] || _new=$_min
+		[ "$_new" -le "$_max" ] || _new=$_max
+		if [ "$_new" != "$_cur" ]; then
+			write_level "$_d" "$_new" || continue
+		fi
+		_applied=1
+	done
+	[ "$_applied" -eq 1 ] && : > "$MARK" 2>/dev/null
+	return 0
+}
+
+do_step() {
+	do_fix
+	for _d in $(devices); do
+		_max=$(rd "$_d/max_brightness") || continue
+		_cur=$(rd "$_d/brightness") || continue
+		case "$_max$_cur" in *[!0-9]*|'') continue ;; esac
+		[ "$_max" -gt 0 ] || continue
+		_st=$((_max * 5 / 100)); [ "$_st" -ge 1 ] || _st=1
+		case "${1:-}" in
+			up) _new=$((_cur + _st)); [ "$_new" -le "$_max" ] || _new=$_max ;;
+			down) _new=$((_cur - _st)); [ "$_new" -ge 2 ] || _new=2; [ "$_new" -le "$_max" ] || _new=$_max ;;
+			*) echo "usage: vesper-backlight step up|down" >&2; return 2 ;;
+		esac
+		write_level "$_d" "$_new"
+		return $?
+	done
+	return 1
+}
+
+case "${1:-}" in
+	fix) do_fix ;;
+	save) do_save ;;
+	restore) do_restore ;;
+	step) do_step "${2:-}" ;;
+	status)
+		for _d in $(devices); do
+			printf '%s %s/%s\n' "$(basename "$_d")" "$(rd "$_d/brightness")" "$(rd "$_d/max_brightness")"
+		done
+		[ -f "$STATE" ] && { echo "saved:"; cat "$STATE"; }
+		;;
+	*) echo "usage: vesper-backlight fix|save|restore|step up|down|status" >&2; exit 2 ;;
+esac
+exit 0
