@@ -1,6 +1,6 @@
 #!/bin/sh
 # make-iso.sh — build a bootable Alpine + Hyprland live ISO
-#   VESPER_VERSION=4.0.7 VESPER_CHANNEL=beta   (default)
+#   VESPER_VERSION=4.0.8 VESPER_CHANNEL=beta   (default)
 #   VESPER_CHANNEL=stable VESPER_BUILD=<same> for the stable ISO (same version, channel stamped)
 # Usage:
 #   ./scripts/make-iso.sh            # build + QEMU serial smoke test
@@ -17,9 +17,9 @@ ISOTREE="$STAGE/iso-tree"
 INITRAMFS_DIR="$STAGE/initramfs"
 RELEASES="$REPO/releases"
 OVERLAY="$REPO/overlay"
-VESPER_VERSION="${VESPER_VERSION:-4.0.7}"
+VESPER_VERSION="${VESPER_VERSION:-4.0.8}"
 VESPER_CHANNEL="${VESPER_CHANNEL:-beta}"
-# Same value is stamped into both the beta and stable 4.0.7 ISOs.
+# Same value is stamped into both the beta and stable 4.0.8 ISOs.
 if [ -z "${VESPER_BUILD:-}" ]; then
 	VESPER_BUILD=$(CDPATH= cd -- "$REPO" && git rev-parse --short=12 HEAD 2>/dev/null || true)
 fi
@@ -379,7 +379,7 @@ apply_overlay_and_config() {
 		for svc in udev udev-trigger udev-settle cgroups devfs sysfs dmesg; do
 			[ -x /etc/init.d/$svc ] && rc-update add $svc sysinit 2>/dev/null || true
 		done
-		for svc in hwclock modules sysctl hostname bootmisc syslog networking localmount swap loopback vesper-live-setup; do
+		for svc in hwclock modules sysctl hostname bootmisc syslog networking localmount swap loopback vesper-live-setup vesper-backlight; do
 			[ -x /etc/init.d/$svc ] && rc-update add $svc boot 2>/dev/null || true
 		done
 		rc-update del dhcpcd default 2>/dev/null || true
@@ -387,7 +387,7 @@ apply_overlay_and_config() {
 			[ -x /etc/init.d/$svc ] && rc-update add $svc default 2>/dev/null || true
 		done
 
-		chmod +x /usr/local/libexec/vesper-enter /usr/local/bin/vesper-autostart /usr/local/bin/vesper-install /usr/local/bin/vesper-power /usr/local/bin/vesper-ctl /usr/local/bin/vesper-session /usr/local/bin/vesper-audio /usr/local/bin/vesper-waybar /usr/local/bin/vesper-update /usr/local/bin/vesper-gui /usr/local/bin/vesper-greeter /usr/local/bin/vesper-nspawn /usr/local/bin/vesper-container /usr/local/sbin/vesper-flatpak-fix /usr/local/sbin/vesper-grub-theme /usr/local/sbin/vesper-waybar-clock-hold /usr/local/sbin/vesper-fm-migrate /usr/local/sbin/vesper-sound-migrate /usr/local/sbin/vesper-nspawn-migrate /etc/init.d/vesper-live-setup /etc/local.d/vesper-ready.start /etc/local.d/vesper-flatpak.start /etc/local.d/vesper-grub-theme.start /etc/local.d/vesper-waybar-clock.start /etc/local.d/vesper-fm-migrate.start /etc/local.d/vesper-sound.start /etc/local.d/vesper-nspawn.start /etc/acpi/PWRF/00000080 /etc/acpi/handler.sh /usr/local/bin/vesper-osd /usr/local/bin/vesper-nightlight /usr/local/bin/vesper-wallpaper /usr/local/bin/vesper-lock /usr/local/bin/vesper-idle /usr/local/bin/vesper-desktop-start /usr/local/bin/vesper-update-notify /usr/local/bin/vesper-bluetooth /usr/local/bin/vesper-powerprofile /usr/local/sbin/vesper-look-migrate /usr/local/sbin/vesper-nat /etc/init.d/vesper-power-profiles /etc/local.d/vesper-4.start 2>/dev/null || true
+		chmod +x /usr/local/libexec/vesper-enter /usr/local/bin/vesper-autostart /usr/local/bin/vesper-install /usr/local/bin/vesper-power /usr/local/bin/vesper-ctl /usr/local/bin/vesper-session /usr/local/bin/vesper-audio /usr/local/bin/vesper-waybar /usr/local/bin/vesper-update /usr/local/bin/vesper-gui /usr/local/bin/vesper-greeter /usr/local/bin/vesper-nspawn /usr/local/bin/vesper-container /usr/local/sbin/vesper-flatpak-fix /usr/local/sbin/vesper-grub-theme /usr/local/sbin/vesper-waybar-clock-hold /usr/local/sbin/vesper-fm-migrate /usr/local/sbin/vesper-sound-migrate /usr/local/sbin/vesper-nspawn-migrate /etc/init.d/vesper-live-setup /etc/local.d/vesper-ready.start /etc/local.d/vesper-flatpak.start /etc/local.d/vesper-grub-theme.start /etc/local.d/vesper-waybar-clock.start /etc/local.d/vesper-fm-migrate.start /etc/local.d/vesper-sound.start /etc/local.d/vesper-nspawn.start /etc/acpi/PWRF/00000080 /etc/acpi/handler.sh /usr/local/bin/vesper-osd /usr/local/bin/vesper-nightlight /usr/local/bin/vesper-wallpaper /usr/local/bin/vesper-lock /usr/local/bin/vesper-idle /usr/local/bin/vesper-desktop-start /usr/local/bin/vesper-update-notify /usr/local/bin/vesper-bluetooth /usr/local/bin/vesper-powerprofile /usr/local/sbin/vesper-look-migrate /usr/local/sbin/vesper-nat /etc/init.d/vesper-power-profiles /etc/init.d/vesper-backlight /usr/local/sbin/vesper-backlight /etc/local.d/vesper-backlight.start /etc/local.d/vesper-4.start 2>/dev/null || true
 
 		# inittab is provided by the overlay (BusyBox init starts OpenRC).
 		# Safety: greetd owns tty1; autologin vesper on serial for QEMU.

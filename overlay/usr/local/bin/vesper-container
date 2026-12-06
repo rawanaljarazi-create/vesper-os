@@ -1595,9 +1595,17 @@ hotswap_clean_runtime() {
 	rm -rf "$_rd/hypr"
 }
 
+# Brightness: remember it before the host session goes away; afterwards make
+# /sys writable again and re-apply it (a guest must never leave host sysfs ro).
+hotswap_backlight() {
+	[ -x /usr/local/sbin/vesper-backlight ] || return 0
+	/usr/local/sbin/vesper-backlight "$1" >/dev/null 2>&1 || true
+}
+
 hotswap_stop_host_session() {
 	_name=$1
 	_uid=$(hotswap_session_uid "$_name" 2>/dev/null || true)
+	hotswap_backlight save
 	if command -v rc-service >/dev/null 2>&1 && rc-service greetd status >/dev/null 2>&1; then
 		touch "$RUNDIR/$_name.hotswap-greetd"
 		rc-service greetd stop >/dev/null 2>&1 || true
@@ -1621,6 +1629,7 @@ hotswap_restore() {
 	sleep 0.2
 	hotswap_clean_runtime "$_uid"
 	hotswap_close_extra_fds
+	hotswap_backlight restore
 	if [ -f "$RUNDIR/$_name.hotswap-greetd" ]; then
 		if command -v rc-service >/dev/null 2>&1; then
 			rc-service greetd start >/dev/null 2>&1 || true

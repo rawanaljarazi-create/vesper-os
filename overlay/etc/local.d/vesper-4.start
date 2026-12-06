@@ -10,5 +10,12 @@ fi
 if [ -x /etc/init.d/vesper-power-profiles ] && ! rc-service vesper-power-profiles status >/dev/null 2>&1; then
 	rc-service vesper-power-profiles start >/dev/null 2>&1 || true
 fi
+# 4.0.8: brightness save/restore service (idempotent). Also heals a host /sys
+# that a 4.0.8 container left read-only.
+if [ -x /etc/init.d/vesper-backlight ]; then
+	command -v rc-update >/dev/null 2>&1 && rc-update add vesper-backlight boot >/dev/null 2>&1 || true
+	/usr/local/sbin/vesper-backlight fix >/dev/null 2>&1 || true
+	rc-service vesper-backlight status >/dev/null 2>&1 || rc-service vesper-backlight start >/dev/null 2>&1 || true
+fi
 [ -x /usr/local/sbin/vesper-look-migrate ] && /usr/local/sbin/vesper-look-migrate >/dev/null 2>&1 || true
 exit 0
