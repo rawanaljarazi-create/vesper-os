@@ -28,12 +28,12 @@ See [Releases](https://github.com/rawanaljarazi-create/vesper-os-beta/releases).
 
 ## Current release
 
-**[VesperOS 4.0.7](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.7)**
-(`vesperos-4.0.7-x86_64.iso`, ~680 MiB). Published on this beta channel first.
-The same build is published as stable **[4.0.7](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v4.0.7)** (`VESPER_BUILD=d0660fbc68e7`).
+**[VesperOS 4.0.8](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.8)**
+(`vesperos-4.0.8-x86_64.iso`, ~680 MiB). Published on this beta channel first.
+The same build is published as stable **[4.0.8](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v4.0.8)** (`VESPER_BUILD=f090a4efa50c`).
 
 ```
-259935e55a1454e95afb84bc5166384a3fd6113ce338b7219e15d5b06a068353  vesperos-4.0.7-x86_64.iso
+0ad791b5708da792eb349b325a956cb2033542544d17b74ecda17e4febf92bf8  vesperos-4.0.8-x86_64.iso
 ```
 
 Beta testers on any 4.0 preview/beta (or on 3.0.6 with the beta channel):
@@ -45,6 +45,8 @@ doas vesper-update
 ```
 
 ## Changelog
+
+**[4.0.8](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.8)** — Brightness keys keep working after a container hotswap, and brightness is remembered. Starting a container on the host network made the host's `/sys` read-only until reboot, so brightness writes failed (volume still worked). Container sysfs is now read-only only inside the container. A new `vesper-backlight` service restores the saved brightness at boot (never below 5%) and saves it at shutdown and on hotswap; it also re-enables a read-only `/sys` and the video-group write permission. The update enables it automatically on existing installs.
 
 **[4.0.7](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.7)** — Fixes the night light button freezing the bar. Every toggle sent a real-time signal to Waybar to refresh its module; that signal deadlocks Waybar (its main thread hangs and a thread spins at 100% CPU), so no bar button worked afterwards. Nothing signals Waybar any more: the module polls every 2 seconds and refreshes on click. The night light tint is back (the screen shader again, which works on every GPU; the 4.0.6 `wlsunset` call was invalid and gamma control is not available on all drivers). After updating, log out and in once (or run `pkill waybar`).
 
