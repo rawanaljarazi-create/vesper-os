@@ -1,9 +1,15 @@
 #!/bin/sh
-# Start Waybar once the Hyprland/Wayland session is actually up.
-# Wait for pipewire-pulse so the pulseaudio module does not reconnect in a
-# tight loop (that exhausts fds and can segfault the full 4.0 config).
-# Retry the full config a few times with backoff before config-min.jsonc.
-set -eu
+# Supervise Waybar for one Hyprland session.
+#
+#  * One loop per session: older vesper-waybar loops and stray waybars of this
+#    user are stopped first.
+#  * The loop ends when its Hyprland instance is gone (logout, crash).
+#  * Watchdog: a waybar that has not put a layer surface on screen within a few
+#    seconds is killed and retried: full config, then the same config without
+#    the pulseaudio module, then config-min.jsonc.
+#  * If Pulse is not up yet the bar starts without the volume module and is
+#    restarted with the full config as soon as the Pulse socket appears.
+set -u
 
 # Soft nofile is often 1024; a reconnect storm can exhaust it.
 _soft=$(ulimit -Sn 2>/dev/null || echo 0)
@@ -11,77 +17,207 @@ if [ "${_soft:-0}" -lt 8192 ] 2>/dev/null; then
 	ulimit -n 8192 2>/dev/null || ulimit -n 4096 2>/dev/null || true
 fi
 
+uid=$(id -u)
+runtime="${XDG_RUNTIME_DIR:-/run/user/$uid}"
+log="${runtime}/vesper-waybar.log"
+sig="${HYPRLAND_INSTANCE_SIGNATURE:-}"
+base_to="${VESPER_WAYBAR_TIMEOUT:-10}"
+
 cfg="${XDG_CONFIG_HOME:-$HOME/.config}/waybar/config.jsonc"
 css="${XDG_CONFIG_HOME:-$HOME/.config}/waybar/style.css"
 [ -f "$cfg" ] || cfg=/etc/xdg/waybar/config.jsonc
 [ -f "$css" ] || css=/etc/xdg/waybar/style.css
 min_cfg=/usr/share/vesper/waybar/config-min.jsonc
+nop_cfg="$runtime/vesper-waybar-nopulse.jsonc"
 
-i=0
-while [ "$i" -lt 50 ]; do
-	if [ -n "${WAYLAND_DISPLAY:-}" ]; then
-		if [ -z "${XDG_RUNTIME_DIR:-}" ] || [ -d "$XDG_RUNTIME_DIR/hypr" ]; then
-			break
+say() { printf '%s\n' "[info] vesper-waybar: $*" >>"$log" 2>/dev/null || true; }
+
+# --- Hyprland / Wayland of this session -------------------------------------
+wait_session() {
+	_i=0
+	while [ "$_i" -lt 50 ]; do
+		if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+			if [ -z "${XDG_RUNTIME_DIR:-}" ] || [ -d "$XDG_RUNTIME_DIR/hypr" ]; then
+				return 0
+			fi
+			[ "$_i" -ge 8 ] && return 0
 		fi
-		[ "$i" -ge 8 ] && break
-	fi
-	i=$((i + 1))
-	sleep 0.15
-done
+		_i=$((_i + 1))
+		sleep 0.15
+	done
+	return 0
+}
 
-runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-log="${runtime}/vesper-waybar.log"
+hypr_alive() {
+	if [ -n "$sig" ]; then
+		[ -S "$runtime/hypr/$sig/.socket.sock" ] || return 1
+		_hp=$(head -n1 "$runtime/hypr/$sig/hyprland.lock" 2>/dev/null || true)
+		case "$_hp" in
+			''|*[!0-9]*) ;;
+			*) kill -0 "$_hp" 2>/dev/null || return 1 ;;
+		esac
+	fi
+	if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+		case "$WAYLAND_DISPLAY" in
+			/*) [ -S "$WAYLAND_DISPLAY" ] || return 1 ;;
+			*) [ -S "$runtime/$WAYLAND_DISPLAY" ] || return 1 ;;
+		esac
+	fi
+	return 0
+}
+
+bar_visible() {
+	timeout 3 hyprctl layers 2>/dev/null | grep -q 'namespace: waybar'
+}
 
 pulse_ready() {
 	[ -S "$runtime/pulse/native" ] || [ -S "$runtime/pipewire-pulse-0" ]
 }
 
-# vesper-audio is also exec-once; calling it here is idempotent and lets us
-# wait for the Pulse socket before the pulseaudio module starts.
+# --- one loop per session ----------------------------------------------------
+kill_stale() {
+	_pids=$(pgrep -u "$uid" -x vesper-waybar 2>/dev/null || true)
+	for _p in $_pids; do
+		[ "$_p" = "$$" ] && continue
+		_pp=$(awk '{print $4}' "/proc/$_p/stat" 2>/dev/null || true)
+		[ "$_pp" = "$$" ] && continue	# subshell of ours
+		say "stopping stale vesper-waybar loop $_p"
+		kill "$_p" 2>/dev/null || true
+	done
+	if pgrep -u "$uid" -x waybar >/dev/null 2>&1; then
+		say "stopping stale waybar"
+		pkill -u "$uid" -x waybar 2>/dev/null || true
+		_n=0
+		while [ "$_n" -lt 10 ] && pgrep -u "$uid" -x waybar >/dev/null 2>&1; do
+			_n=$((_n + 1))
+			sleep 0.2
+		done
+		pkill -9 -u "$uid" -x waybar 2>/dev/null || true
+	fi
+}
+
+wp=""
+kill_wb() {
+	[ -n "$wp" ] || return 0
+	kill "$wp" 2>/dev/null || true
+	_n=0
+	while [ "$_n" -lt 6 ] && kill -0 "$wp" 2>/dev/null; do
+		_n=$((_n + 1))
+		sleep 0.25
+	done
+	kill -9 "$wp" 2>/dev/null || true
+	wait "$wp" 2>/dev/null || true
+	wp=""
+}
+
+trap 'kill_wb; exit 0' TERM INT HUP
+
+wait_session
+kill_stale
+say "session $sig: starting"
+
+# vesper-audio is also exec-once; calling it here is idempotent (it also
+# replaces PipeWire daemons left over from a previous login).
 if [ -x /usr/local/bin/vesper-audio ]; then
 	/usr/local/bin/vesper-audio || true
 fi
-i=0
-while [ "$i" -lt 40 ]; do
-	if pulse_ready; then
-		break
-	fi
-	i=$((i + 1))
+_i=0
+while [ "$_i" -lt 40 ] && ! pulse_ready; do
+	_i=$((_i + 1))
 	sleep 0.25
 done
-if pulse_ready; then
-	export PULSE_SERVER="unix:$runtime/pulse/native"
-fi
+pulse_ready && export PULSE_SERVER="unix:$runtime/pulse/native"
 
-full_tries=0
-max_full=5
-backoff=1
-while true; do
-	if [ "$full_tries" -lt "$max_full" ]; then
-		full_tries=$((full_tries + 1))
-		printf '%s\n' "[info] vesper-waybar: starting full config (attempt $full_tries/$max_full)" >>"$log"
-		if waybar -c "$cfg" -s "$css" >>"$log" 2>&1; then
-			# Clean exit (logout / reload): try the full bar again.
-			full_tries=0
-			backoff=1
-		else
-			printf '%s\n' "[info] vesper-waybar: full config exited, retry in ${backoff}s" >>"$log"
-			sleep "$backoff"
-			# Pulse may have appeared after a crash; bind it for the next try.
-			if [ -z "${PULSE_SERVER:-}" ] && pulse_ready; then
-				export PULSE_SERVER="unix:$runtime/pulse/native"
-			fi
-			if [ "$backoff" -lt 8 ]; then
-				backoff=$((backoff * 2))
-			fi
+make_nopulse() {
+	sed -e 's/"pulseaudio" *, *//g' -e 's/, *"pulseaudio"//g' "$cfg" >"$nop_cfg" 2>/dev/null || return 1
+}
+
+# run_bar CONFIG TIMEOUT  -> 0 clean exit after being up, 1 crashed,
+#                            2 never appeared (killed), 9 Hyprland gone
+run_bar() {
+	_c=$1
+	_to=$2
+	_t=0
+	_up=0
+	_start=$(date +%s)
+	waybar -c "$_c" -s "$css" >>"$log" 2>&1 &
+	wp=$!
+	while kill -0 "$wp" 2>/dev/null; do
+		if ! hypr_alive; then
+			say "Hyprland instance is gone, stopping"
+			kill_wb
+			return 9
 		fi
-	else
-		printf '%s\n' "[info] vesper-waybar: falling back to config-min.jsonc" >>"$log"
-		if [ -f "$min_cfg" ]; then
-			waybar -c "$min_cfg" -s "$css" >>"$log" 2>&1 || true
-		else
-			waybar -c "$cfg" -s "$css" >>"$log" 2>&1 || true
+		if [ "$_up" -eq 0 ]; then
+			if bar_visible; then
+				_up=1
+				say "bar is up (${_t}s)"
+			else
+				_t=$((_t + 1))
+				if [ "$_t" -ge "$_to" ]; then
+					say "no bar after ${_to}s, killing waybar"
+					kill_wb
+					return 2
+				fi
+			fi
+		elif [ "$mode" = nopulse ] && pulse_ready; then
+			say "Pulse is up now, restarting with the full config"
+			export PULSE_SERVER="unix:$runtime/pulse/native"
+			kill_wb
+			return 3
 		fi
-		sleep 2
+		sleep 1
+	done
+	wait "$wp" 2>/dev/null
+	_rc=$?
+	wp=""
+	_ran=$(( $(date +%s) - _start ))
+	if [ "$_up" -eq 1 ] && [ "$_ran" -ge 20 ]; then
+		return 0
 	fi
+	[ "$_rc" -eq 0 ] && [ "$_up" -eq 1 ] && return 0
+	return 1
+}
+
+n=0
+backoff=1
+mode=full
+while true; do
+	hypr_alive || { say "Hyprland instance is gone, exiting"; exit 0; }
+	if [ "$n" -lt 2 ]; then
+		if pulse_ready; then
+			use=$cfg
+			mode=full
+		elif make_nopulse; then
+			use=$nop_cfg
+			mode=nopulse
+		else
+			use=$cfg
+			mode=full
+		fi
+		say "starting $mode config (attempt $((n + 1)))"
+	elif [ "$n" -lt 3 ] && make_nopulse; then
+		use=$nop_cfg
+		mode=nopulse
+		say "starting config without pulseaudio (attempt $((n + 1)))"
+	elif [ -f "$min_cfg" ]; then
+		use=$min_cfg
+		mode=min
+		say "starting config-min.jsonc (attempt $((n + 1)))"
+	else
+		use=$cfg
+		mode=full
+	fi
+	to=$((base_to + n * 5))
+	run_bar "$use" "$to"
+	rc=$?
+	case "$rc" in
+		9) exit 0 ;;
+		0|3) n=0; backoff=1; [ "$rc" -eq 0 ] && sleep 1; continue ;;
+	esac
+	n=$((n + 1))
+	[ "$n" -gt 6 ] && n=3
+	say "attempt failed (rc=$rc), retry in ${backoff}s"
+	sleep "$backoff"
+	[ "$backoff" -lt 8 ] && backoff=$((backoff * 2))
 done

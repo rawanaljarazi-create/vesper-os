@@ -112,6 +112,35 @@ wait_pulse() {
 	return 1
 }
 
+# PipeWire daemons from a previous login outlive it (setsid), but their
+# sockets lived in /run/user/$uid, which is wiped at logout. Such a daemon is
+# useless and blocks a fresh start ("Failed to connect to PipeWire"), leaving
+# the session without Pulse. Replace it.
+reap_stale() {
+	{ running pipewire || running wireplumber || running pipewire-pulse; } || return 0
+	[ -S "$runtime/pipewire-0" ] && return 0
+	_w=0
+	while [ "$_w" -lt 15 ]; do	# a daemon that is just starting gets 3 s
+		[ -S "$runtime/pipewire-0" ] && return 0
+		_w=$((_w + 1))
+		sleep 0.2
+	done
+	printf '%s\n' "vesper-audio: replacing stale PipeWire from a previous login" >>"$log" 2>/dev/null || true
+	for _d in pipewire-pulse wireplumber pipewire; do
+		pkill -u "$uid" -x "$_d" 2>/dev/null || true
+	done
+	_w=0
+	while [ "$_w" -lt 15 ] && { running pipewire || running wireplumber || running pipewire-pulse; }; do
+		_w=$((_w + 1))
+		sleep 0.2
+	done
+	for _d in pipewire-pulse wireplumber pipewire; do
+		pkill -9 -u "$uid" -x "$_d" 2>/dev/null || true
+	done
+	return 0
+}
+reap_stale
+
 if running pipewire && [ -S "$runtime/pipewire-0" ]; then
 	start_one wireplumber
 	start_one pipewire-pulse
