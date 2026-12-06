@@ -28,12 +28,12 @@ See [Releases](https://github.com/rawanaljarazi-create/vesper-os-beta/releases).
 
 ## Current release
 
-**[VesperOS 4.0.8](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.8)**
-(`vesperos-4.0.8-x86_64.iso`, ~680 MiB). Published on this beta channel first.
-The same build is published as stable **[4.0.8](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v4.0.8)** (`VESPER_BUILD=f090a4efa50c`).
+**[VesperOS 4.0.9](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.9)**
+(`vesperos-4.0.9-x86_64.iso`, ~680 MiB). Published on this beta channel first.
+The same build is published as stable **[4.0.9](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v4.0.9)** (`VESPER_BUILD=e520b924bd04`).
 
 ```
-0ad791b5708da792eb349b325a956cb2033542544d17b74ecda17e4febf92bf8  vesperos-4.0.8-x86_64.iso
+506024a92c46e14600cb9540ff7b574f3eac4d3718270b619d0d7e1a586d1d49  vesperos-4.0.9-x86_64.iso
 ```
 
 Beta testers on any 4.0 preview/beta (or on 3.0.6 with the beta channel):
@@ -45,6 +45,8 @@ doas vesper-update
 ```
 
 ## Changelog
+
+**[4.0.9](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.9)** — Waybar no longer goes missing after logging out and back in. PipeWire daemons from the previous login survived but their sockets were gone, so the new session had no sound server and Waybar's volume module looped forever (forking and leaking file descriptors), freezing the bar. `vesper-audio` now replaces such stale daemons, clients can no longer autospawn PulseAudio, and `vesper-waybar` is a per-session supervisor: one instance, stops when the session ends, restarts a bar that has not appeared within about 10 seconds (falling back to a bar without the volume module, then a minimal bar). After updating, log out and in once.
 
 **[4.0.8](https://github.com/rawanaljarazi-create/vesper-os-beta/releases/tag/v4.0.8)** — Brightness keys keep working after a container hotswap, and brightness is remembered. Starting a container on the host network made the host's `/sys` read-only until reboot, so brightness writes failed (volume still worked). Container sysfs is now read-only only inside the container. A new `vesper-backlight` service restores the saved brightness at boot (never below 5%) and saves it at shutdown and on hotswap; it also re-enables a read-only `/sys` and the video-group write permission. The update enables it automatically on existing installs.
 
