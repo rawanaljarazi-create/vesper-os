@@ -15,7 +15,7 @@ A custom **Alpine Linux** live (and installable) system with a clean, minimal
 - Default user: `vesper` / `vesper` (root is also `vesper`)
 - Hostname: `vesper` — timezone defaults to **Asia/Amman** (configurable during install)
 - Hardware support: `amdgpu` + Mesa, AMD microcode (`/boot/amd-ucode.img`), and Realtek Wi-Fi/BT firmware included out of the box
-- Current release: **[VesperOS 4.0.8](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v4.0.8)** (hybrid BIOS+UEFI x86_64 ISO, ~680 MiB). The previous stable release, [3.0.6](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.6), remains available.
+- Current release: **[VesperOS 4.0.9](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v4.0.9)** (hybrid BIOS+UEFI x86_64 ISO, ~680 MiB). The previous stable release, [3.0.6](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.6), remains available.
 
 ## System requirements
 
@@ -40,14 +40,14 @@ A custom **Alpine Linux** live (and installable) system with a clean, minimal
 
 ## Flash the ISO to a USB stick
 
-Download **[VesperOS 4.0.8](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v4.0.8)**
-(`vesperos-4.0.8-x86_64.iso`, ~680 MiB) and its SHA256 checksum. SHA256:
+Download **[VesperOS 4.0.9](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v4.0.9)**
+(`vesperos-4.0.9-x86_64.iso`, ~680 MiB) and its SHA256 checksum. SHA256:
 
 ```
-27ec6517fe14700f030693bd7c766ff15cd2e36c0c007c258860311f448cd755  vesperos-4.0.8-x86_64.iso
+4514982f661a84c7fb11e98bd827a2898b1e72247b8bb11d4459af292e27df8a  vesperos-4.0.9-x86_64.iso
 ```
 
-Verify with `sha256sum -c vesperos-4.0.8-x86_64.iso.sha256`. It is the same build as beta 4.0.8 (`VESPER_BUILD=f090a4efa50c`).
+Verify with `sha256sum -c vesperos-4.0.9-x86_64.iso.sha256`. It is the same build as beta 4.0.9 (`VESPER_BUILD=e520b924bd04`).
 Newer builds appear under
 [Releases](https://github.com/rawanaljarazi-create/vesper-os/releases).
 The previous stable ISO, [3.0.6](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v3.0.6), remains available.
@@ -265,6 +265,8 @@ stage/       temporary rootfs / squashfs (safe to delete after a build)
 ```
 
 ## Changelog
+
+**[4.0.9](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v4.0.9)** — Waybar no longer goes missing after logging out and back in. PipeWire daemons from the previous login survived but their sockets were gone, so the new session had no sound server and Waybar's volume module looped forever (forking and leaking file descriptors), freezing the bar. `vesper-audio` now replaces such stale daemons, clients can no longer autospawn PulseAudio, and `vesper-waybar` is a per-session supervisor: one instance, stops when the session ends, restarts a bar that has not appeared within about 10 seconds (falling back to a bar without the volume module, then a minimal bar). After updating, log out and in once.
 
 **[4.0.8](https://github.com/rawanaljarazi-create/vesper-os/releases/tag/v4.0.8)** — Brightness keys keep working after a container hotswap, and brightness is remembered across reboots. Starting a container on the host network used to make the host's `/sys` read-only until reboot, so brightness writes failed (volume still worked). A new `vesper-backlight` service restores the saved brightness at boot (never below 5%), saves it at shutdown and on hotswap, and re-enables a read-only `/sys`. The update turns it on automatically.
 

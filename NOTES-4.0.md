@@ -1,5 +1,68 @@
 # VesperOS 4.0 handoff
 
+## 4.0.9 (6 Dec 2026, Asia/Amman)
+
+Build `VESPER_BUILD=e520b924bd04`; beta and stable ISOs are the same build, both
+version 4.0.9 (channel stamped differently). Fixes only: Waybar missing after
+logging out and back in.
+
+**Root cause (reproduced with a real logout/login through greetd in QEMU):**
+`vesper-audio` starts PipeWire, WirePlumber and pipewire-pulse with `setsid`, so
+they outlive the session. Their sockets live in `/run/user/$uid`, which is wiped at
+logout. On the next login `vesper-audio` saw `pipewire` "running", started nothing,
+and WirePlumber failed ("Failed to connect to PipeWire"), so the new session had no
+Pulse server. Waybar's pulseaudio module then went into a fork/reconnect storm: each
+try made libpulse **autospawn** (fork + `wait4`) a PulseAudio daemon and leaked a 64 MB
+`memfd` ("pulseaudio") shared-memory pool (3,100+ fds after two minutes). Waybar's
+main thread was stuck in that loop, so the bar never appeared and the log stopped at
+the lines printed just before the module initialises ("Hyprland IPC starting",
+"Loading persistent workspaces from Hyprland workspace rules"). A waybar with only a
+plain custom module started fine; strace of the stuck waybar showed the fork/wait4
+and `memfd_create("pulseaudio")` loop; the forked child is the `[waybar]` zombie.
+The `hyprland/workspaces` module and `hyprctl workspacerules` ("unknown request" in
+plain mode; `hyprctl -j workspacerules` returns `[]`) are NOT the cause, they are only
+the last lines logged before the pulseaudio module. Waybar 0.15.0, Hyprland 0.54.3.
+It can also happen on a first login if PipeWire is slow to come up.
+
+Fix:
+- `vesper-audio`: replaces PipeWire daemons left from a previous login (no
+  `pipewire-0` socket after a 3 s grace period): kills them (then -9) and starts
+  fresh.
+- New `/etc/pulse/client.conf.d/50-vesper.conf` with `autospawn = no`: clients never
+  fork a PulseAudio daemon; no more fork/fd storm if the server is missing.
+- `vesper-waybar` rewritten as a session supervisor:
+  - one loop per session: at start it stops older vesper-waybar loops and stray
+    waybars of the user (so no duplicates);
+  - exits when its Hyprland instance is gone (socket/pid/Wayland socket check each
+    second), killing and reaping its waybar (no zombie);
+  - watchdog: no `waybar` layer in `hyprctl layers` within 10 s (then 15, 20, ...) means
+    kill and retry: full config, then the same config without the `pulseaudio`
+    module, then `config-min.jsonc`; failed runs back off 1 to 8 s;
+  - if Pulse is not up at start the bar starts without the volume module and is
+    restarted with the full config as soon as the Pulse socket appears.
+- Works for user `~/.config/waybar` configs too (the no-pulse variant is derived from
+  whichever config is in use); no config rewrite or migration is needed, and
+  `hyprland/workspaces` is unchanged.
+- Existing installs get the fix with `vesper-update` (new files are in the overlay).
+  Log out and in once afterwards.
+
+Tests (QEMU/TCG, which is slow: waybar needs ~14 s to start there): on the 4.0.8
+ISO a real logout/login reproduced the missing bar (stale PipeWire 2333/2368,
+no `pulse/native`, waybar stuck, 3,100+ memfd fds). With the new scripts
+copied in, the same stale state: PipeWire was replaced, the watchdog killed the first
+waybar after 8 s (VM too slow) and the retry brought the bar up ("Bar configured",
+waybar layer present, 37 fds); a second `vesper-waybar` replaced the first one
+(one loop, one waybar); after logout no vesper-waybar/waybar/pipewire remained.
+On the built 4.0.9 stable ISO: first login bar up in 2 s; logout/login with stale
+PipeWire from the first session: replaced, bar up in 8 s on attempt 1, one loop,
+37 fds. `sh -n` on both scripts; the no-pulse `sed` checked against the default config.
+
+Not verified on hardware. The `hyprctl layers` watchdog assumes the layer namespace is
+`waybar` (the default).
+
+Beta ISO SHA256: `506024a92c46e14600cb9540ff7b574f3eac4d3718270b619d0d7e1a586d1d49`  `vesperos-4.0.9-x86_64.iso` (channel beta).
+Stable ISO SHA256: `4514982f661a84c7fb11e98bd827a2898b1e72247b8bb11d4459af292e27df8a`  `vesperos-4.0.9-x86_64.iso` (channel stable).
+
 ## 4.0.8 (6 Dec 2026, Asia/Amman)
 
 Build `VESPER_BUILD=f090a4efa50c`; beta and stable ISOs are the same build, both

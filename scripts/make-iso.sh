@@ -1,6 +1,6 @@
 #!/bin/sh
 # make-iso.sh — build a bootable Alpine + Hyprland live ISO
-#   VESPER_VERSION=4.0.8 VESPER_CHANNEL=beta   (default)
+#   VESPER_VERSION=4.0.9 VESPER_CHANNEL=beta   (default)
 #   VESPER_CHANNEL=stable VESPER_BUILD=<same> for the stable ISO (same version, channel stamped)
 # Usage:
 #   ./scripts/make-iso.sh            # build + QEMU serial smoke test
@@ -17,9 +17,9 @@ ISOTREE="$STAGE/iso-tree"
 INITRAMFS_DIR="$STAGE/initramfs"
 RELEASES="$REPO/releases"
 OVERLAY="$REPO/overlay"
-VESPER_VERSION="${VESPER_VERSION:-4.0.8}"
+VESPER_VERSION="${VESPER_VERSION:-4.0.9}"
 VESPER_CHANNEL="${VESPER_CHANNEL:-beta}"
-# Same value is stamped into both the beta and stable 4.0.8 ISOs.
+# Same value is stamped into both the beta and stable 4.0.9 ISOs.
 if [ -z "${VESPER_BUILD:-}" ]; then
 	VESPER_BUILD=$(CDPATH= cd -- "$REPO" && git rev-parse --short=12 HEAD 2>/dev/null || true)
 fi
